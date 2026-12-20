@@ -37,13 +37,10 @@ function fileKey(operation: Operation, filename: string): string {
 }
 
 export class Watcher {
-  private _path = $state("");
-  get path() {
-    return this._path;
-  }
-  set path(v: string) {
-    this._path = v.replace(/\/+$/, "");
-  }
+  /** The folder field's text as typed (a bound input must get back exactly what it set) */
+  path = $state("");
+  /** `path` without trailing slashes: the folder the operations work in */
+  readonly dir = $derived(this.path.replace(/\/+$/, ""));
   private _pathError = $state("");
   readonly pathIsValid = $derived(!this._pathError);
   ffmpegError = $state("");
@@ -100,7 +97,7 @@ export class Watcher {
     this._waiting.clear();
     this.ffmpegError = "";
 
-    const path = this.path;
+    const path = this.dir;
     if (!path) {
       this._pathError = "";
       return;

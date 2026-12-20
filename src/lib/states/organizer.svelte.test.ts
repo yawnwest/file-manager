@@ -107,6 +107,24 @@ describe("Organizer", () => {
       expect(organizer.state).toBe("idle");
     });
 
+    it("keeps the path as typed, so a bound input does not lose a typed slash", () => {
+      organizer.path = "/";
+      expect(organizer.path).toBe("/");
+      organizer.path = "/Users/";
+      expect(organizer.path).toBe("/Users/");
+    });
+
+    it("scans and executes without the trailing slash of the typed path", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt")]);
+      await triggerScan("/test//");
+      expect(mockReadDir).toHaveBeenCalledWith("/test");
+      expect(organizer.entries.map((e) => e.path)).toEqual(["a.txt"]);
+
+      mockExists.mockResolvedValue(true);
+      await organizer.deleteAll();
+      expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/a.txt"] });
+    });
+
     it("sets pathError when stat throws", async () => {
       mockStat.mockRejectedValue(new Error("no such file"));
       await triggerScan();

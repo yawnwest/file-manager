@@ -27,13 +27,10 @@ function lowerSplit(name: string): [base: string, ext: string] {
 
 export class Organizer {
   // --- Path ---
-  private _path = $state("");
-  get path() {
-    return this._path;
-  }
-  set path(v: string) {
-    this._path = v.replace(/\/+$/, "");
-  }
+  /** The folder field's text as typed (a bound input must get back exactly what it set) */
+  path = $state("");
+  /** `path` without trailing slashes: the folder the operations work in */
+  readonly dir = $derived(this.path.replace(/\/+$/, ""));
   private _pathError = $state("");
   readonly pathIsValid = $derived(!this._pathError);
 
@@ -110,7 +107,7 @@ export class Organizer {
     exclude: this.filters.excludePatterns.map(globToRegex).filter((r) => r !== null),
   });
   private readonly _scanConfig = $derived({
-    path: this.path,
+    path: this.dir,
     includePatterns: this.filters.includePatterns.join("\0"),
     excludePatterns: this.filters.excludePatterns.join("\0"),
     excludeFiles: this.filters.excludeFiles,
@@ -141,7 +138,7 @@ export class Organizer {
     if (pending) return pending;
 
     const cache = this._durationCache;
-    const fullPath = `${this.path}/${entry.path}`;
+    const fullPath = `${this.dir}/${entry.path}`;
     const promise = (async () => {
       this._durationLoading += 1;
       let formatted = "";
@@ -261,7 +258,7 @@ export class Organizer {
       // Reverse order visits the contents of a folder before the folder itself
       for (const entry of [...this._entries].reverse()) {
         if (entry.ignored) continue;
-        const fullPath = `${this.path}/${entry.path}`;
+        const fullPath = `${this.dir}/${entry.path}`;
         try {
           if (!(await exists(fullPath))) {
             entry.status = { ok: false, message: "Not found" };
@@ -296,7 +293,7 @@ export class Organizer {
               return entry.path.startsWith(`${other.path}/`);
             }),
         )
-        .map((entry) => `${this.path}/${entry.path}`);
+        .map((entry) => `${this.dir}/${entry.path}`);
       if (paths.length === 0) return;
 
       try {
@@ -307,7 +304,7 @@ export class Organizer {
         // whatever is gone from its place was trashed
         const message = errMsg(e);
         for (const entry of eligibleEntries) {
-          const stillThere = await exists(`${this.path}/${entry.path}`).catch(() => true);
+          const stillThere = await exists(`${this.dir}/${entry.path}`).catch(() => true);
           entry.status = stillThere ? { ok: false, message } : { ok: true };
         }
       }
@@ -342,8 +339,8 @@ export class Organizer {
         const newName = computeNewName(entry, this._renameRegex, this.renameConfig.renamePattern, duration);
         if (newName === null) continue;
         const dir = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/") + 1) : "";
-        const newFullPath = `${this.path}/${dir}${newName}`;
-        if (newFullPath !== `${this.path}/${entry.path}`) newPaths.set(entry, newFullPath);
+        const newFullPath = `${this.dir}/${dir}${newName}`;
+        if (newFullPath !== `${this.dir}/${entry.path}`) newPaths.set(entry, newFullPath);
       }
 
       const targetMap = new SvelteMap<string, Entry>();
@@ -399,7 +396,7 @@ export class Organizer {
 
       for (const [newFullPath, entry] of targetMap) {
         if (entry.status) continue;
-        const oldFullPath = `${this.path}/${entry.path}`;
+        const oldFullPath = `${this.dir}/${entry.path}`;
         try {
           if (!(await exists(oldFullPath))) {
             entry.status = { ok: false, message: "Not found" };
@@ -425,12 +422,12 @@ export class Organizer {
 
   /** Renames entries of one folder depth in two phases, parking sources that another entry targets. */
   private async _renameLevel(pending: [Entry, string][]) {
-    const needsTemp = sourcesNeedingTempName(pending.map(([entry, target]) => [`${this.path}/${entry.path}`, target]));
+    const needsTemp = sourcesNeedingTempName(pending.map(([entry, target]) => [`${this.dir}/${entry.path}`, target]));
 
     // Phase 1: check sources and park the ones another entry wants to take over (swaps, chains).
     const currentPaths = new SvelteMap<Entry, string>();
     for (const [entry] of pending) {
-      const oldFullPath = `${this.path}/${entry.path}`;
+      const oldFullPath = `${this.dir}/${entry.path}`;
       try {
         if (!(await exists(oldFullPath))) {
           entry.status = { ok: false, message: "Not found" };
@@ -452,7 +449,7 @@ export class Organizer {
     for (const [entry, newFullPath] of pending) {
       const currentPath = currentPaths.get(entry);
       if (currentPath === undefined) continue;
-      const oldFullPath = `${this.path}/${entry.path}`;
+      const oldFullPath = `${this.dir}/${entry.path}`;
       try {
         if (await exists(newFullPath)) {
           entry.status = { ok: false, message: "Already exists" };
@@ -544,7 +541,7 @@ export class Organizer {
       this.debounceTimer = null;
     }
 
-    if (!this.path) {
+    if (!this.dir) {
       this.requestId++;
       this._scanPending = false;
       this._entries = [];
@@ -561,7 +558,7 @@ export class Organizer {
   }
 
   private async _preloadDurations() {
-    if (!this.path) return;
+    if (!this.dir) return;
     if (!this.renameConfig.renamePattern.includes("$<length>")) return;
     await Promise.all(
       this._entries
@@ -584,7 +581,7 @@ export class Organizer {
     this._durationRequests = new SvelteMap();
 
     try {
-      const info = await stat(this.path);
+      const info = await stat(this.dir);
       if (!info.isDirectory) {
         if (currentId !== this.requestId) return;
         this._pathError = "Path is not a directory";
@@ -621,7 +618,7 @@ export class Organizer {
   ): Promise<boolean> {
     if (requestId !== this.requestId) return false;
 
-    const fullPath = relPath ? `${this.path}/${relPath}` : this.path;
+    const fullPath = relPath ? `${this.dir}/${relPath}` : this.dir;
     let realEntries: DirEntry[];
     try {
       realEntries = await readDir(fullPath);
@@ -676,7 +673,7 @@ export class Organizer {
         if (matchesFilters(entryRelPath, false, this.filters, this._compiledPatterns)) {
           let passes = !this.filters.isEmpty;
           if (!passes) {
-            const currentlyEmpty = await isEntryEmpty(`${this.path}/${entryRelPath}`, false).catch(() => false);
+            const currentlyEmpty = await isEntryEmpty(`${this.dir}/${entryRelPath}`, false).catch(() => false);
             passes = currentlyEmpty || childrenWouldBeEmpty;
           }
           if (passes) {
@@ -691,7 +688,7 @@ export class Organizer {
         result.push(...subResult);
       } else {
         if (matchesFilters(entryRelPath, true, this.filters, this._compiledPatterns)) {
-          if (!this.filters.isEmpty || (await isEntryEmpty(`${this.path}/${entryRelPath}`, true).catch(() => false))) {
+          if (!this.filters.isEmpty || (await isEntryEmpty(`${this.dir}/${entryRelPath}`, true).catch(() => false))) {
             let passesOrphanCheck = true;
             if (siblingMap) {
               const [base, ext] = lowerSplit(entry.name ?? "");

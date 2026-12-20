@@ -161,6 +161,25 @@ describe("Watcher", () => {
       expect(vi.mocked(remove)).not.toHaveBeenCalled();
     });
 
+    it("keeps the path as typed, so a bound input does not lose a typed slash", () => {
+      watcher.path = "/";
+      expect(watcher.path).toBe("/");
+      watcher.path = "/Users/";
+      expect(watcher.path).toBe("/Users/");
+    });
+
+    it("works in the folder without the trailing slash of the typed path", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? [fileEntry("clip.mp4")] : []));
+      mockStat.mockImplementation(async (p) => (String(p).endsWith(".mp4") ? FILE : DIRECTORY));
+      mockInvoke.mockImplementation(async (cmd) => (cmd === "process_video" ? new Promise(() => {}) : undefined));
+      await setPath("/test/");
+
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "process_video",
+        expect.objectContaining({ input: "/test/fix/clip.mp4", tmpDir: "/test/.fm-tmp", outputDir: "/test/output" }),
+      );
+    });
+
     it("hands ffmpeg its own working folder", async () => {
       mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? [fileEntry("clip.mp4")] : []));
       mockStat.mockImplementation(async (p) => (String(p).endsWith(".mp4") ? FILE : DIRECTORY));
