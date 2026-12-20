@@ -45,13 +45,13 @@ fn trash_with(
     others.and(symlinks)
 }
 
-#[cfg(test)]
+// the test creates symlinks, which needs Unix
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::fs;
 
-    #[cfg(unix)]
     #[test]
     fn trashes_symlinks_separately_from_other_entries() {
         let dir = std::env::temp_dir().join(format!("fm-trash-split-{}", std::process::id()));

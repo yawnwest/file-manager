@@ -848,6 +848,7 @@ mod tests {
     }
 
     /// `sh -c script` stands in for ffmpeg; run_ffmpeg appends the output path, which becomes `$0`.
+    #[cfg(unix)]
     fn fake_ffmpeg(script: &str) -> Command {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
