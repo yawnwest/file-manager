@@ -510,22 +510,51 @@ describe("Organizer", () => {
      * In-memory file system where rename overwrites the target, as it does on macOS and Linux.
      * Renaming a folder moves everything below it along.
      */
-    function fakeFs(files: Record<string, string>) {
+    function fakeFs(files: Record<string, string>, { caseInsensitive = false } = {}) {
       const fs = new Map(Object.entries(files));
-      mockExists.mockImplementation(async (p) => fs.has(String(p)));
+      const key = (p: string) => (caseInsensitive ? p.toLowerCase() : p);
+      const find = (p: string) => [...fs.keys()].find((k) => key(k) === key(p));
+      mockExists.mockImplementation(async (p) => find(String(p)) !== undefined);
       vi.mocked(rename).mockImplementation(async (from, to) => {
-        const src = String(from);
+        const src = find(String(from));
         const dst = String(to);
-        if (!fs.has(src)) throw new Error(`ENOENT ${src}`);
+        if (src === undefined) throw new Error(`ENOENT ${String(from)}`);
         for (const [path, content] of [...fs]) {
-          if (path === src || path.startsWith(`${src}/`)) {
+          if (path === src || key(path).startsWith(`${key(src)}/`)) {
             fs.delete(path);
+            const existing = find(dst + path.slice(src.length));
+            if (existing !== undefined) fs.delete(existing);
             fs.set(dst + path.slice(src.length), content);
           }
         }
       });
       return fs;
     }
+
+    describe("case-only renames", () => {
+      beforeEach(async () => {
+        organizer.renameConfig.matchPattern = "^p(?<rest>[^.]*)";
+        organizer.renameConfig.renamePattern = "P$<rest>";
+        flushSync();
+        mockReadDir.mockResolvedValue([file("photo.JPG")]);
+        organizer.reload();
+        await drainAsync(0);
+      });
+
+      it("renames on a case-insensitive file system (macOS, Windows)", async () => {
+        const fs = fakeFs({ "/test/photo.JPG": "P" }, { caseInsensitive: true });
+        await organizer.renameAll();
+        expect(organizer.entries[0].status).toEqual({ ok: true });
+        expect(Object.fromEntries(fs)).toEqual({ "/test/Photo.JPG": "P" });
+      });
+
+      it("does not overwrite a different file on a case-sensitive file system (Linux)", async () => {
+        const fs = fakeFs({ "/test/photo.JPG": "p", "/test/Photo.JPG": "OTHER" });
+        await organizer.renameAll();
+        expect(organizer.entries[0].status).toEqual({ ok: false, message: "Already exists" });
+        expect(Object.fromEntries(fs)).toEqual({ "/test/photo.JPG": "p", "/test/Photo.JPG": "OTHER" });
+      });
+    });
 
     it("renames a folder and the entries inside it", async () => {
       organizer.scanConfig.recursive = true;

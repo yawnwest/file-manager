@@ -166,6 +166,10 @@ describe("sourcesNeedingTempName", () => {
     ).toEqual(new Set(["/x-y", "/y-x"]));
   });
 
+  it("parks a source whose name only changes in letter case", () => {
+    expect(sourcesNeedingTempName([["/dir/photo.JPG", "/dir/Photo.JPG"]])).toEqual(new Set(["/dir/photo.JPG"]));
+  });
+
   it("parks only the source that a chain moves onto", () => {
     expect(
       sourcesNeedingTempName([

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Rename: changing only the letter case of a name (`photo.JPG` → `Photo.JPG`) always failed with "Already exists" on macOS and Windows. Such entries now go through a temporary name; on case-sensitive file systems an existing different file is still never overwritten.
 - Recursive rename: when a folder and entries inside it were renamed together, the folder was renamed first and every entry inside it failed. Entries are now renamed from the deepest level up.
 - Watcher: rotated HEVC videos (the iPhone default) were written with the `hev1` tag, which QuickTime and Photos refuse to play, after the original had been deleted. They are tagged `hvc1` now.
 - Watcher: when the watched folder itself was named `fix`, `rotate_left` or `rotate_right`, videos placed directly in it were processed and the originals deleted. Each operation folder now has its own watcher, so only videos inside the operation subfolders are processed. Working folders removed while watching are recreated again also when the watched path contains a symlink (e.g. `/tmp` on macOS).

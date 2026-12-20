@@ -78,14 +78,21 @@ export function computeNewName(
 }
 
 /**
- * Returns the sources that must be moved to a temporary name before any rename runs,
- * because another rename targets their current path (swaps and chains such as `a → b, b → c`).
- * Renaming them directly in order would overwrite a file that has not been moved yet.
+ * Returns the sources that must be moved to a temporary name before any rename runs:
+ * - another rename targets their current path (swaps and chains such as `a → b, b → c`); renaming them
+ *   directly in order would overwrite a file that has not been moved yet;
+ * - only the letter case changes (`photo.JPG → Photo.JPG`); on case-insensitive file systems (macOS,
+ *   Windows) the target "exists" as the file itself until it is moved away.
  */
 export function sourcesNeedingTempName(renames: Iterable<readonly [source: string, target: string]>): Set<string> {
   const list = [...renames];
   const targets = new Set(list.map(([, target]) => target));
-  return new Set(list.filter(([source, target]) => source !== target && targets.has(source)).map(([source]) => source));
+  const isCaseOnly = (source: string, target: string) => source.toLowerCase() === target.toLowerCase();
+  return new Set(
+    list
+      .filter(([source, target]) => source !== target && (targets.has(source) || isCaseOnly(source, target)))
+      .map(([source]) => source),
+  );
 }
 
 /** A unique sibling path to park `path` under while a swap or chain rename is in progress. */
