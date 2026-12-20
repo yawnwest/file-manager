@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseList } from "./parse-list";
+import { parseExtensionList, parseList } from "./parse-list";
 
 describe("parseList", () => {
   it("splits comma-separated values", () => {
@@ -28,5 +28,15 @@ describe("parseList", () => {
 
   it("handles single value without comma", () => {
     expect(parseList("*.mkv")).toEqual(["*.mkv"]);
+  });
+});
+
+describe("parseExtensionList", () => {
+  it("lowercases and strips leading dots", () => {
+    expect(parseExtensionList(".JPG, heic, ..Mov")).toEqual(["jpg", "heic", "mov"]);
+  });
+
+  it("drops entries that are only dots", () => {
+    expect(parseExtensionList("., jpg")).toEqual(["jpg"]);
   });
 });

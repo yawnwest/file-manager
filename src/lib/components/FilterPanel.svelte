@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { parseList } from "../utils/parse-list";
+  import { parseExtensionList, parseList } from "../utils/parse-list";
   import type { FilterConfig } from "../states/organizer-types";
 
   let {
@@ -49,8 +49,7 @@
           {disabled}
           value={filters.orphanCheck.partnerExtensions.join(", ")}
           oninput={(e) => {
-            if (filters.orphanCheck)
-              filters.orphanCheck.partnerExtensions = parseList(e.currentTarget.value).map((s) => s.toLowerCase());
+            if (filters.orphanCheck) filters.orphanCheck.partnerExtensions = parseExtensionList(e.currentTarget.value);
           }}
         />
       </div>

@@ -107,7 +107,8 @@ describe("isOrphan", () => {
 
   it("returns true when sibling set is empty", () => expect(isOrphan(new Set(), ["jpg"])).toBe(true));
 
-  it("returns true when partner list is empty", () => expect(isOrphan(new Set(["raf", "jpg"]), [])).toBe(true));
+  it("returns false when partner list is empty (nothing is an orphan yet)", () =>
+    expect(isOrphan(new Set(["raf"]), [])).toBe(false));
 
   it("first partner match is sufficient (no false negative)", () =>
     expect(isOrphan(new Set(["raf", "mov"]), ["jpg", "mov"])).toBe(false));
@@ -139,6 +140,9 @@ describe("normalizeOrphanBase", () => {
 
 describe("isOrphanFile", () => {
   const check = isOrphanFile;
+
+  it("is never an orphan without partner extensions, even when no sibling base exists", () =>
+    expect(check("img_o1234", new Map([["img_o1234", new Set(["aae"])]]), [])).toBe(false));
 
   it("photo_of_cat.raf is NOT orphan when photo_of_cat.jpg exists", () => {
     const map = new Map([["photo_of_cat", new Set(["raf", "jpg"])]]);

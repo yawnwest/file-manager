@@ -46,8 +46,10 @@ export function globToRegex(pattern: string): RegExp | null {
   }
 }
 
+// Without partner extensions nothing counts as an orphan: otherwise every file would be listed (and could be
+// trashed) as soon as "Only orphans" is ticked, before any extension is typed in.
 export function isOrphan(siblingExtensions: ReadonlySet<string>, partnerExtensions: string[]): boolean {
-  return !partnerExtensions.some((ext) => siblingExtensions.has(ext));
+  return partnerExtensions.length > 0 && !partnerExtensions.some((ext) => siblingExtensions.has(ext));
 }
 
 // Camera sidecar files (e.g. IMG_O1234.AAE) use an _O prefix before the image number; the partner JPEG omits it.
@@ -66,6 +68,7 @@ export function isOrphanFile(
   siblingsByBase: ReadonlyMap<string, ReadonlySet<string>>,
   partnerExtensions: string[],
 ): boolean {
+  if (partnerExtensions.length === 0) return false;
   const siblings = siblingsByBase.get(normalizeOrphanBase(base));
   return !siblings || isOrphan(siblings, partnerExtensions);
 }

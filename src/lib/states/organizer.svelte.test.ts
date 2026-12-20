@@ -208,6 +208,13 @@ describe("Organizer", () => {
   });
 
   describe("orphan filter", () => {
+    it("lists nothing while no partner extension is entered", async () => {
+      organizer.filters.orphanCheck = { partnerExtensions: [] };
+      mockReadDir.mockResolvedValue([file("a.raf"), file("b.jpg"), file("IMG_O1234.AAE")]);
+      await triggerScan();
+      expect(organizer.entries).toEqual([]);
+    });
+
     it("lists only files without a partner, including camera _O sidecars", async () => {
       organizer.filters.orphanCheck = { partnerExtensions: ["jpg"] };
       mockReadDir.mockResolvedValue([
