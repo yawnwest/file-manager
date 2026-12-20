@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Watcher: `.asf`, `.m2v`, `.mp4v` and `.ogg` videos were ignored, because the watcher had its own, shorter list of video types. It now uses the same list as the organizer.
 - Rename: an empty "Rename to" pattern (or one that results in an empty name) renamed files to just their extension, e.g. `.jpg`, which hides them. Entries whose new name would be empty, `.` or `..` are now left alone.
 - Windows: every ffmpeg and ffprobe run (reading video lengths, processing videos) briefly opened a console window. They now run without one.
 - Organizer: symlinks to files were handled as folders: renaming dropped their extension, Move skipped them and the Exclude Files/Exclude Folders filters applied the wrong way round. Links to files (and dangling links) count as files now; links to folders still count as folders and are not scanned into.

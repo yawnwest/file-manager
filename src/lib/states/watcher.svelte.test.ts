@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import { Watcher } from "./watcher.svelte";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 const mockStat = vi.mocked(stat);
 const mockReadDir = vi.mocked(readDir);
@@ -213,6 +214,14 @@ describe("Watcher", () => {
       );
       await setPath("/test");
       expect(watcher.log.length).toBe(0);
+    });
+
+    it("accepts every video type the organizer knows", async () => {
+      const names = VIDEO_EXTENSIONS.map((ext) => `clip.${ext}`);
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? names.map(fileEntry) : []));
+      mockStat.mockImplementation(async (p) => (String(p).includes("/clip.") ? FILE : DIRECTORY));
+      await setPath("/test");
+      expect(watcher.log.map((e) => e.filename).sort()).toEqual([...names].sort());
     });
 
     it("ignores system files", async () => {

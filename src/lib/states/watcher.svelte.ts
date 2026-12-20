@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
 import type { UnwatchFn } from "@tauri-apps/plugin-fs";
-import { SYSTEM_FILES } from "../constants";
+import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
 import { SvelteSet } from "svelte/reactivity";
 
@@ -33,24 +33,6 @@ function normalizePath(p: string): string {
 function fileKey(operation: Operation, filename: string): string {
   return `${operation}/${filename}`;
 }
-
-const VIDEO_EXTENSIONS = new Set([
-  "mp4",
-  "mkv",
-  "avi",
-  "mov",
-  "wmv",
-  "flv",
-  "webm",
-  "m4v",
-  "mpeg",
-  "mpg",
-  "ts",
-  "mts",
-  "m2ts",
-  "3gp",
-  "ogv",
-]);
 
 export class Watcher {
   private _path = $state("");
@@ -273,8 +255,7 @@ export class Watcher {
     if (this._waiting.has(key)) return;
 
     if (SYSTEM_FILES.has(filename)) return;
-    const ext = filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
-    if (!VIDEO_EXTENSIONS.has(ext)) return;
+    if (!isVideoPath(filename)) return;
 
     try {
       const info = await stat(filePath);

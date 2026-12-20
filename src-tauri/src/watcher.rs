@@ -206,6 +206,13 @@ fn ffmpeg_args<'a>(input: &'a str, operation: &str, codec: &str) -> Result<Vec<&
     }
     args.extend(["-i", input]);
     args.extend(operation_args(operation, codec)?);
+    // the output keeps the input's extension; ffmpeg cannot infer a muxer from .mp4v
+    if Path::new(input)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4v"))
+    {
+        args.extend(["-f", "mp4"]);
+    }
     Ok(args)
 }
 
@@ -624,6 +631,20 @@ mod tests {
         let genpts = args.windows(2).position(|w| w == ["-fflags", "+genpts"]);
         assert!(genpts.is_some_and(|i| i < input), "{args:?}");
         assert_eq!(args[input + 1], "/in/clip.ts");
+    }
+
+    #[test]
+    fn ffmpeg_args_names_the_muxer_for_mp4v() {
+        // ffmpeg has no muxer registered for .mp4v and cannot pick one from the output name
+        let args = ffmpeg_args("/in/clip.mp4v", "fix", "").unwrap();
+        assert_eq!(args[args.len() - 2..], ["-f", "mp4"], "{args:?}");
+        let args = ffmpeg_args("/in/CLIP.MP4V", "rotate_left", "h264").unwrap();
+        assert_eq!(args[args.len() - 2..], ["-f", "mp4"], "{args:?}");
+        assert!(
+            !ffmpeg_args("/in/clip.mp4", "fix", "")
+                .unwrap()
+                .contains(&"-f")
+        );
     }
 
     #[test]
