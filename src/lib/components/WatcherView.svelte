@@ -29,12 +29,12 @@
         id="watch-folder"
         placeholder="Enter a folder path..."
         bind:value={watcher.path}
-        class:invalid={!watcher.pathIsValid}
+        class={{ invalid: !watcher.pathIsValid }}
         aria-invalid={!watcher.pathIsValid || undefined}
-        use:cleanPaste
+        {@attach cleanPaste}
       />
       <button onclick={openFolder}>Open …</button>
-      <span class="status-badge" class:active={watcher.watching}>
+      <span class={["status-badge", { active: watcher.watching }]}>
         {watcher.watching ? "● Watching" : "○ Stopped"}
       </span>
     </div>
@@ -78,7 +78,7 @@
         </thead>
         <tbody>
           {#each watcher.log as entry (entry.id)}
-            <tr class:row-error={entry.status === "error"} class:row-done={entry.status === "done"}>
+            <tr class={{ "row-error": entry.status === "error", "row-done": entry.status === "done" }}>
               <td class="col-filename" title={entry.filePath}>{entry.filename}</td>
               <td class="col-operation">{OPERATION_LABELS[entry.operation] ?? entry.operation}</td>
               <td class="col-status">

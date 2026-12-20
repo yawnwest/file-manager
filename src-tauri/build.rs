@@ -70,12 +70,11 @@ fn collect_npm_licenses(manifest_dir: &str) -> BTreeMap<String, String> {
     let mut licenses = BTreeMap::new();
     for name in deps.keys() {
         let pkg_json = node_modules.join(name).join("package.json");
-        if let Ok(pkg_content) = fs::read_to_string(&pkg_json) {
-            if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&pkg_content) {
-                if let Some(license) = pkg.get("license").and_then(|l| l.as_str()) {
-                    licenses.insert(name.clone(), license.to_string());
-                }
-            }
+        if let Ok(pkg_content) = fs::read_to_string(&pkg_json)
+            && let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&pkg_content)
+            && let Some(license) = pkg.get("license").and_then(|l| l.as_str())
+        {
+            licenses.insert(name.clone(), license.to_string());
         }
     }
     licenses

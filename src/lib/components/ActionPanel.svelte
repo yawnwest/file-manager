@@ -91,7 +91,7 @@
           id="move-target"
           placeholder="Enter a target folder path..."
           bind:value={organizer.moveConfig.targetPath}
-          class:invalid={organizer.moveConfig.targetPath && !organizer.moveTargetIsValid}
+          class={{ invalid: organizer.moveConfig.targetPath && !organizer.moveTargetIsValid }}
           {disabled}
         />
         <button onclick={onOpenMoveTarget} {disabled}>Open …</button>
@@ -187,11 +187,11 @@
         {writingTags ? "Writing…" : "Write tagged-files.txt"}
       </button>
       {#if writeTagsResult !== null}
-        <span class="tool-result"
-          >{writeTagsResult.written} written, {writeTagsResult.unchanged} unchanged{writeTagsResult.deleted
+        <span class="tool-result">
+          {writeTagsResult.written} written, {writeTagsResult.unchanged} unchanged{writeTagsResult.deleted
             ? `, ${writeTagsResult.deleted} deleted`
-            : ""}</span
-        >
+            : ""}
+        </span>
       {/if}
     </div>
   {/if}

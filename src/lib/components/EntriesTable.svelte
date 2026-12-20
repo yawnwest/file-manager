@@ -94,11 +94,11 @@
           <tr class="spacer" style="height: {virtualState.offsetTop}px"><td colspan={colSpan}></td></tr>
         {/if}
         {#each virtualState.visible as entry, i (entry.path + organizer.durationVersion)}
-          {@const cachedDuration = action === "rename" ? organizer.durationCache.get(entry.path) : undefined}
-          {@const newName = action === "rename" ? organizer.previewName(entry, cachedDuration) : null}
-          {@const isExpanded = expanded.has(entry.path)}
-          {@const isVideo = isVideoPath(entry.path)}
-          <tr class:ignored={entry.ignored} class:even={(virtualState.start + i) % 2 === 1}>
+          {const cachedDuration = $derived(action === "rename" ? organizer.durationCache.get(entry.path) : undefined)}
+          {const newName = $derived(action === "rename" ? organizer.previewName(entry, cachedDuration) : null)}
+          {const isExpanded = $derived(expanded.has(entry.path))}
+          {const isVideo = $derived(isVideoPath(entry.path))}
+          <tr class={{ ignored: entry.ignored, even: (virtualState.start + i) % 2 === 1 }}>
             <td class="col-ignore"><input type="checkbox" bind:checked={entry.ignored} /></td>
             <td
               class="col-path"
@@ -112,7 +112,7 @@
               role="button"
               tabindex="0"
             >
-              <span class="expand-chevron" class:expanded={isExpanded}>›</span>
+              <span class={["expand-chevron", { expanded: isExpanded }]}>›</span>
               {entry.isFile ? "📄" : "📁"}
               {entry.path}
             </td>
@@ -150,16 +150,16 @@
               tabindex="0"
             >
               {#if entry.status?.ok === true}
-                <span class="status-ok"
-                  >{action === "rename" ? "Renamed" : action === "move" ? "Moved" : "Deleted"}</span
-                >
+                <span class="status-ok">
+                  {action === "rename" ? "Renamed" : action === "move" ? "Moved" : "Deleted"}
+                </span>
               {:else if entry.status?.ok === false}
                 <span class="status-error">Failed</span>
               {/if}
             </td>
           </tr>
           {#if isExpanded}
-            <tr class="detail-row" class:even={(virtualState.start + i) % 2 === 1}>
+            <tr class={["detail-row", { even: (virtualState.start + i) % 2 === 1 }]}>
               <td></td>
               <td colspan={colSpan - 1} class="detail-cell">
                 <div class="detail-path">{entry.path}</div>

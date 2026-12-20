@@ -86,11 +86,7 @@ async fn write_tagged_files(dir: String, recursive: bool) -> Result<serde_json::
             paths
         } else {
             let p = root.join(TAGGED_FILES_NAME);
-            if p.exists() {
-                vec![p]
-            } else {
-                vec![]
-            }
+            if p.exists() { vec![p] } else { vec![] }
         };
 
         for txt_path in candidates {
@@ -115,10 +111,10 @@ fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
     trash::delete_all(paths).map_err(|e| e.to_string())
 }
 
+use tauri::Manager;
 #[cfg(target_os = "macos")]
 use tauri::menu::MenuItemKind;
 use tauri::menu::{AboutMetadataBuilder, Menu, PredefinedMenuItem};
-use tauri::Manager;
 
 pub fn run() {
     tauri::Builder::default()
@@ -227,11 +223,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         for item in menu.items()? {
-            if let MenuItemKind::Submenu(sub) = item {
-                if sub.text()? == "Help" {
-                    menu.remove(&sub)?;
-                    break;
-                }
+            if let MenuItemKind::Submenu(sub) = item
+                && sub.text()? == "Help"
+            {
+                menu.remove(&sub)?;
+                break;
             }
         }
 
