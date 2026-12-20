@@ -232,18 +232,23 @@ export class Watcher {
     void this._onFileCreated(filePath, operation, gen).catch(() => {});
   }
 
+  /**
+   * Waits until neither size nor modification time change between polls. Size alone is not enough: downloaders
+   * that preallocate the file set its final size first and fill it in afterwards.
+   */
   private async _waitUntilStable(filePath: string): Promise<void> {
     let stableCount = 0;
-    let lastSize = -1;
+    let last = "";
     while (stableCount < 2) {
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
       const info = await stat(filePath);
       if (!info.isFile) throw new Error("Not a file");
-      if (info.size === lastSize) {
+      const current = `${info.size}:${info.mtime?.getTime() ?? ""}`;
+      if (current === last) {
         stableCount++;
       } else {
         stableCount = 0;
-        lastSize = info.size;
+        last = current;
       }
     }
   }

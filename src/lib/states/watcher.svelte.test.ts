@@ -171,6 +171,30 @@ describe("Watcher", () => {
     });
   });
 
+  describe("waiting for a file to be complete", () => {
+    it("waits while a file of final size is still being written (preallocated download)", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? [fileEntry("clip.mp4")] : []));
+      let writes = 0;
+      const start = Date.UTC(2026, 0, 1);
+      mockStat.mockImplementation(async (p) => {
+        if (!String(p).endsWith(".mp4")) return DIRECTORY;
+        // full size from the start; the content keeps being written for the first 12 polls
+        const mtime = new Date(start + Math.min(writes++, 12) * 1000);
+        return { ...FILE, mtime };
+      });
+      mockInvoke.mockImplementation(async (cmd) => (cmd === "process_video" ? new Promise(() => {}) : undefined));
+
+      await setPath("/test");
+      expect(mockInvoke).not.toHaveBeenCalledWith("process_video", expect.anything());
+
+      await drainAsync(3000);
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "process_video",
+        expect.objectContaining({ input: "/test/fix/clip.mp4" }),
+      );
+    });
+  });
+
   describe("state reset on path change", () => {
     it("clears log when path changes", async () => {
       await setPath("/a");
