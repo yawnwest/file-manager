@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Delete: with a recursive scan, a listed folder went to the Trash as a whole, taking along the files and folders inside it that an Exclude pattern hid from the list. Such folders are now kept ("Contains excluded entries") and their listed contents are trashed one by one.
 - Watcher: if a video was replaced by another file of the same name while it was being processed, the new file was deleted when processing finished, without ever being processed. The input is now only deleted if it is still the file that was processed; otherwise it is kept and queued again.
 - Watcher: `.asf`, `.m2v`, `.mp4v` and `.ogg` videos were ignored, because the watcher had its own, shorter list of video types. It now uses the same list as the organizer.
 - Rename: an empty "Rename to" pattern (or one that results in an empty name) renamed files to just their extension, e.g. `.jpg`, which hides them. Entries whose new name would be empty, `.` or `..` are now left alone.

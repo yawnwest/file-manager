@@ -272,6 +272,11 @@ export class Organizer {
             entry.status = { ok: false, message: "Contains ignored entries" };
             continue;
           }
+          // Same for entries the exclude patterns hide from the list
+          if (entry.containsExcluded) {
+            entry.status = { ok: false, message: "Contains excluded entries" };
+            continue;
+          }
           if (this.filters.isEmpty && !(await this._isEmptyOrWillBe(entry, fullPath, eligiblePaths))) {
             entry.status = { ok: false, message: "Not empty" };
             continue;
@@ -612,6 +617,7 @@ export class Organizer {
     requestId: number,
     result: Entry[],
     rootResult: Entry[] = result,
+    found = { excluded: false },
   ): Promise<boolean> {
     if (requestId !== this.requestId) return false;
 
@@ -648,16 +654,18 @@ export class Organizer {
       const entryRelPath = relPath ? `${relPath}/${entry.name}` : entry.name;
       const isSystem = SYSTEM_FILES.has(entry.name);
       let entryWillBeDeleted = false;
+      if (this._compiledPatterns.exclude.some((r) => r.test(entryRelPath))) found.excluded = true;
 
       if (!entry.isFile) {
         const subResult: Entry[] = [];
         let childrenWouldBeEmpty = false;
+        const below = { excluded: false };
 
         if (this.scanConfig.recursive && !entry.isSymlink) {
           const childrenExcluded = this._compiledPatterns.exclude.some((r) => r.test(entryRelPath));
           if (!childrenExcluded) {
             try {
-              childrenWouldBeEmpty = await this._scanDir(entryRelPath, requestId, subResult, rootResult);
+              childrenWouldBeEmpty = await this._scanDir(entryRelPath, requestId, subResult, rootResult, below);
             } catch {
               childrenWouldBeEmpty = false;
             }
@@ -672,10 +680,13 @@ export class Organizer {
             passes = currentlyEmpty || childrenWouldBeEmpty;
           }
           if (passes) {
-            result.push({ path: entryRelPath, isFile: false, ignored: false });
+            const dir: Entry = { path: entryRelPath, isFile: false, ignored: false };
+            if (below.excluded) dir.containsExcluded = true;
+            result.push(dir);
             entryWillBeDeleted = true;
           }
         }
+        if (below.excluded) found.excluded = true;
 
         result.push(...subResult);
       } else {

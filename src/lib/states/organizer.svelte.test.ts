@@ -445,6 +445,41 @@ describe("Organizer", () => {
       expect(organizer.entries[2].status).toBeUndefined();
     });
 
+    it("never trashes an entry hidden by an exclude pattern together with its folder", async () => {
+      organizer.scanConfig.recursive = true;
+      organizer.filters.excludePatterns = ["*.jpg", "keep"];
+      mockReadDir.mockImplementation(async (p) => {
+        if (String(p) === "/test") return [folder("trip"), folder("other")];
+        if (String(p) === "/test/trip") return [file("a.jpg"), file("b.txt")];
+        if (String(p) === "/test/other") return [folder("keep"), file("c.txt")];
+        return [file("d.txt")];
+      });
+      await triggerScan();
+      expect(organizer.entries.map((e) => e.path)).toEqual(["other", "other/c.txt", "trip", "trip/b.txt"]);
+
+      await organizer.deleteAll();
+
+      expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/trip/b.txt", "/test/other/c.txt"] });
+      expect(organizer.entries.map((e) => e.status)).toEqual([
+        { ok: false, message: "Contains excluded entries" },
+        { ok: true },
+        { ok: false, message: "Contains excluded entries" },
+        { ok: true },
+      ]);
+    });
+
+    it("still trashes a folder whose contents only fail to match the include patterns", async () => {
+      organizer.scanConfig.recursive = true;
+      organizer.filters.includePatterns = ["build"];
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test" ? [folder("build")] : [file("out.js")]));
+      await triggerScan();
+      expect(organizer.entries.map((e) => e.path)).toEqual(["build"]);
+
+      await organizer.deleteAll();
+
+      expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/build"] });
+    });
+
     it("marks entry Not found when file does not exist", async () => {
       mockExists.mockResolvedValue(false);
       await organizer.deleteAll();
