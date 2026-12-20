@@ -1,6 +1,7 @@
 include!(concat!(env!("OUT_DIR"), "/dep_licenses.rs"));
 
 mod file_move;
+mod trash_paths;
 mod watcher;
 
 #[cfg(target_os = "macos")]
@@ -43,7 +44,7 @@ async fn move_file(from: String, to: String) -> Result<(), String> {
 /// Async with spawn_blocking: trashing many files takes a while and must not block the main thread.
 #[tauri::command]
 async fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || trash::delete_all(paths))
+    tauri::async_runtime::spawn_blocking(move || trash_paths::trash_all(paths))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
