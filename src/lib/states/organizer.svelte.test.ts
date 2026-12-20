@@ -313,6 +313,30 @@ describe("Organizer", () => {
     });
   });
 
+  describe("renaming with $<length>", () => {
+    it("puts each video's length into its new name and leaves other files alone", async () => {
+      organizer.renameConfig.matchPattern = "(?<stem>[^.]+)";
+      organizer.renameConfig.renamePattern = "$<stem>_$<length>";
+      flushSync();
+      mockReadDir.mockResolvedValue([file("a.mp4"), file("b.mov"), file("notes.txt")]);
+      mockExists.mockImplementation(async (p) => ["/test/a.mp4", "/test/b.mov"].includes(String(p)));
+      mockInvoke.mockImplementation(async (cmd, args) => {
+        if (cmd !== "get_video_duration") return undefined;
+        return (args as { path: string }).path === "/test/a.mp4" ? 61 : 3600;
+      });
+      vi.mocked(rename).mockResolvedValue(undefined);
+      await triggerScan();
+
+      await organizer.renameAll();
+
+      expect(vi.mocked(rename).mock.calls).toEqual([
+        ["/test/a.mp4", "/test/a_[[00-01-01]].mp4"],
+        ["/test/b.mov", "/test/b_[[01-00-00]].mov"],
+      ]);
+      expect(organizer.entries.find((e) => e.path === "notes.txt")!.status).toBeUndefined();
+    });
+  });
+
   describe("orphan filter", () => {
     it("lists nothing while no partner extension is entered", async () => {
       organizer.filters.orphanCheck = { partnerExtensions: [] };

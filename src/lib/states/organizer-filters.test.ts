@@ -88,6 +88,28 @@ describe("globToRegex", () => {
     it("**/*.ts matches at root", () => expect(matches("**/*.ts", "foo.ts")).toBe(true));
   });
 
+  describe("special characters", () => {
+    it("? matches exactly one character", () => {
+      expect(globToRegex("a?c")!.test("abc")).toBe(true);
+      expect(globToRegex("a?c")!.test("ac")).toBe(false);
+      expect(globToRegex("a?c")!.test("a/c")).toBe(false);
+    });
+
+    it("treats regex characters in names literally", () => {
+      for (const name of ["file (1).txt", "[draft].md", "a+b", "{x}", "$HOME", "a|b", "^x"]) {
+        expect(globToRegex(name)!.test(name), name).toBe(true);
+      }
+      expect(globToRegex("file (1).txt")!.test("file 1.txt")).toBe(false);
+      expect(globToRegex("a.b")!.test("axb")).toBe(false);
+    });
+
+    it("**/ in the middle matches zero or more folders", () => {
+      expect(globToRegex("a/**/b")!.test("a/b")).toBe(true);
+      expect(globToRegex("a/**/b")!.test("a/x/y/b")).toBe(true);
+      expect(globToRegex("a/**/b")!.test("a/xb")).toBe(false);
+    });
+  });
+
   describe("trailing slash stripped", () => {
     it(".husky/ same as .husky", () => expect(matches(".husky/", ".husky")).toBe(true));
     it("src/ same as src", () => expect(matches("src/", "a/src")).toBe(true));
