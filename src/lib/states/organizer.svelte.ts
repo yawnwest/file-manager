@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { globToRegex, isEntryEmpty, isOrphan, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
-import { computeNewName, formatDuration } from "./organizer-rename";
+import { computeNewName, formatDuration, sourcesNeedingTempName, tempRenamePath } from "./organizer-rename";
 import type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
 
 export type { EntryStatus } from "./organizer-types";
@@ -317,23 +317,50 @@ export class Organizer {
         }
       }
 
-      const sourcePaths = new SvelteSet([...newPaths.keys()].map((e) => `${this.path}/${e.path}`));
-      for (const [entry, newFullPath] of newPaths) {
-        if (entry.status) continue;
+      const pending = [...newPaths].filter(([entry]) => !entry.status);
+      const needsTemp = sourcesNeedingTempName(
+        pending.map(([entry, target]) => [`${this.path}/${entry.path}`, target]),
+      );
+
+      // Phase 1: check sources and park the ones another entry wants to take over (swaps, chains).
+      const currentPaths = new SvelteMap<Entry, string>();
+      for (const [entry] of pending) {
         const oldFullPath = `${this.path}/${entry.path}`;
         try {
           if (!(await exists(oldFullPath))) {
             entry.status = { ok: false, message: "Not found" };
             continue;
           }
-          if (!sourcePaths.has(newFullPath) && (await exists(newFullPath))) {
-            entry.status = { ok: false, message: "Already exists" };
-            continue;
+          if (needsTemp.has(oldFullPath)) {
+            const tempPath = tempRenamePath(oldFullPath);
+            await rename(oldFullPath, tempPath);
+            currentPaths.set(entry, tempPath);
+          } else {
+            currentPaths.set(entry, oldFullPath);
           }
-          await rename(oldFullPath, newFullPath);
-          entry.status = { ok: true };
         } catch (e) {
           entry.status = { ok: false, message: errMsg(e) };
+        }
+      }
+
+      // Phase 2: every target that belonged to a parked source is free now, so any existing target is a real clash.
+      for (const [entry, newFullPath] of pending) {
+        const currentPath = currentPaths.get(entry);
+        if (currentPath === undefined) continue;
+        const oldFullPath = `${this.path}/${entry.path}`;
+        try {
+          if (await exists(newFullPath)) {
+            entry.status = { ok: false, message: "Already exists" };
+          } else {
+            await rename(currentPath, newFullPath);
+            entry.status = { ok: true };
+            continue;
+          }
+        } catch (e) {
+          entry.status = { ok: false, message: errMsg(e) };
+        }
+        if (currentPath !== oldFullPath) {
+          await this._restoreParked(entry, currentPath, oldFullPath);
         }
       }
     } finally {
@@ -395,6 +422,21 @@ export class Organizer {
   }
 
   // --- Private methods ---
+
+  /** Moves a file parked under a temporary name back to its original path after its rename failed. */
+  private async _restoreParked(entry: Entry, tempPath: string, oldFullPath: string) {
+    const reason = entry.status && !entry.status.ok ? entry.status.message : "Rename failed";
+    try {
+      if (!(await exists(oldFullPath))) {
+        await rename(tempPath, oldFullPath);
+        return;
+      }
+    } catch {
+      // fall through and report where the file was left
+    }
+    const tempName = tempPath.slice(tempPath.lastIndexOf("/") + 1);
+    entry.status = { ok: false, message: `${reason}; left as ${tempName}` };
+  }
 
   private _compareEntryPaths(a: string, b: string): number {
     return a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });

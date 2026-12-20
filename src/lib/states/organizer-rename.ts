@@ -76,3 +76,19 @@ export function computeNewName(
   if (!filename) return null;
   return applyRename(filename, entry.isFile, regex, renamePattern, duration);
 }
+
+/**
+ * Returns the sources that must be moved to a temporary name before any rename runs,
+ * because another rename targets their current path (swaps and chains such as `a → b, b → c`).
+ * Renaming them directly in order would overwrite a file that has not been moved yet.
+ */
+export function sourcesNeedingTempName(renames: Iterable<readonly [source: string, target: string]>): Set<string> {
+  const list = [...renames];
+  const targets = new Set(list.map(([, target]) => target));
+  return new Set(list.filter(([source, target]) => source !== target && targets.has(source)).map(([source]) => source));
+}
+
+/** A unique sibling path to park `path` under while a swap or chain rename is in progress. */
+export function tempRenamePath(path: string): string {
+  return `${path}.fm-renaming-${crypto.randomUUID().slice(0, 8)}`;
+}

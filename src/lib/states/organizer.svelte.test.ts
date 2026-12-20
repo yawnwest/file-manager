@@ -483,14 +483,97 @@ describe("Organizer", () => {
       expect(vi.mocked(rename)).not.toHaveBeenCalled();
     });
 
-    it("allows chain rename where target is itself a source path", async () => {
+    /** In-memory file system where rename overwrites the target, as it does on macOS and Linux. */
+    function fakeFs(files: Record<string, string>) {
+      const fs = new Map(Object.entries(files));
+      mockExists.mockImplementation(async (p) => fs.has(String(p)));
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        const content = fs.get(String(from));
+        if (content === undefined) throw new Error(`ENOENT ${String(from)}`);
+        fs.delete(String(from));
+        fs.set(String(to), content);
+      });
+      return fs;
+    }
+
+    it("chain rename keeps every file", async () => {
       // a.txt → renamed_a.txt (target is a source); renamed_a.txt → renamed_renamed_a.txt
       mockReadDir.mockResolvedValue([file("a.txt"), file("renamed_a.txt")]);
       organizer.reload();
       await drainAsync(0);
-      mockExists.mockImplementation(async (p) => p === "/test/a.txt" || p === "/test/renamed_a.txt");
+      const fs = fakeFs({ "/test/a.txt": "A", "/test/renamed_a.txt": "RA" });
       await organizer.renameAll();
-      expect(organizer.entries[0].status?.ok).toBe(true);
+      expect(organizer.entries.every((e) => e.status?.ok === true)).toBe(true);
+      expect(Object.fromEntries(fs)).toEqual({ "/test/renamed_a.txt": "A", "/test/renamed_renamed_a.txt": "RA" });
+    });
+
+    it("swaps two names without losing a file", async () => {
+      organizer.renameConfig.matchPattern = "(?<a>\\w)-(?<b>\\w)";
+      organizer.renameConfig.renamePattern = "$<b>-$<a>";
+      flushSync();
+      mockReadDir.mockResolvedValue([file("x-y.txt"), file("y-x.txt")]);
+      organizer.reload();
+      await drainAsync(0);
+      const fs = fakeFs({ "/test/x-y.txt": "XY", "/test/y-x.txt": "YX" });
+      await organizer.renameAll();
+      expect(organizer.entries.every((e) => e.status?.ok === true)).toBe(true);
+      expect(Object.fromEntries(fs)).toEqual({ "/test/y-x.txt": "XY", "/test/x-y.txt": "YX" });
+    });
+
+    it("moves a parked file back when its final rename fails", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt"), file("renamed_a.txt")]);
+      organizer.reload();
+      await drainAsync(0);
+      const fs = fakeFs({ "/test/a.txt": "A", "/test/renamed_a.txt": "RA" });
+      const fsRename = vi.mocked(rename).getMockImplementation()!;
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (String(to) !== "/test/renamed_a.txt" && String(to).startsWith("/test/renamed_")) {
+          throw new Error("permission denied");
+        }
+        if (String(from) === "/test/a.txt") throw new Error("locked");
+        return fsRename(from, to);
+      });
+      await organizer.renameAll();
+      const parked = organizer.entries.find((e) => e.path === "renamed_a.txt")!;
+      expect(parked.status).toEqual({ ok: false, message: "permission denied" });
+      expect(Object.fromEntries(fs)).toEqual({ "/test/a.txt": "A", "/test/renamed_a.txt": "RA" });
+    });
+
+    it("leaves a parked file under its temporary name when its original name was taken meanwhile", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt"), file("renamed_a.txt")]);
+      organizer.reload();
+      await drainAsync(0);
+      const fs = fakeFs({ "/test/a.txt": "A", "/test/renamed_a.txt": "RA" });
+      const fsRename = vi.mocked(rename).getMockImplementation()!;
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (String(to) === "/test/renamed_renamed_a.txt") throw new Error("permission denied");
+        return fsRename(from, to);
+      });
+      await organizer.renameAll();
+      const parked = organizer.entries.find((e) => e.path === "renamed_a.txt")!;
+      expect(parked.status?.ok).toBe(false);
+      expect(parked.status?.ok === false && parked.status.message).toMatch(
+        /^permission denied; left as renamed_a\.txt\.fm-renaming-[0-9a-f]{8}$/,
+      );
+      expect([...fs.values()].sort()).toEqual(["A", "RA"]);
+    });
+
+    it("reports Already exists when the source that would free a target cannot be moved", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt"), file("renamed_a.txt")]);
+      organizer.reload();
+      await drainAsync(0);
+      const fs = fakeFs({ "/test/a.txt": "A", "/test/renamed_a.txt": "RA" });
+      const fsRename = vi.mocked(rename).getMockImplementation()!;
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (String(from) === "/test/renamed_a.txt") throw new Error("busy");
+        return fsRename(from, to);
+      });
+      await organizer.renameAll();
+      expect(organizer.entries.find((e) => e.path === "a.txt")!.status).toEqual({
+        ok: false,
+        message: "Already exists",
+      });
+      expect(Object.fromEntries(fs)).toEqual({ "/test/a.txt": "A", "/test/renamed_a.txt": "RA" });
     });
 
     it("marks entry with error message when rename throws", async () => {

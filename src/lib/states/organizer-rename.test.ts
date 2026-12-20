@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isVideoPath } from "../constants";
-import { applyRename, computeNewName } from "./organizer-rename";
+import { applyRename, computeNewName, sourcesNeedingTempName, tempRenamePath } from "./organizer-rename";
 import type { Entry } from "./organizer-types";
 
 function entry(path: string, isFile = true): Entry {
@@ -138,5 +138,42 @@ describe("computeNewName", () => {
     expect(computeNewName(entry("/a/b/clip.mov"), regex, "$<stem>_$<length>", "01-02-03")).toBe(
       "clip_[[01-02-03]].mov",
     );
+  });
+});
+
+describe("sourcesNeedingTempName", () => {
+  it("returns nothing when no target is another rename's source", () => {
+    expect(
+      sourcesNeedingTempName([
+        ["/a", "/x"],
+        ["/b", "/y"],
+      ]),
+    ).toEqual(new Set());
+  });
+
+  it("parks both sides of a swap", () => {
+    expect(
+      sourcesNeedingTempName([
+        ["/x-y", "/y-x"],
+        ["/y-x", "/x-y"],
+      ]),
+    ).toEqual(new Set(["/x-y", "/y-x"]));
+  });
+
+  it("parks only the source that a chain moves onto", () => {
+    expect(
+      sourcesNeedingTempName([
+        ["/a", "/b"],
+        ["/b", "/c"],
+      ]),
+    ).toEqual(new Set(["/b"]));
+  });
+});
+
+describe("tempRenamePath", () => {
+  it("keeps the directory and makes each name unique", () => {
+    const first = tempRenamePath("/dir/a.txt");
+    expect(first).toMatch(/^\/dir\/a\.txt\.fm-renaming-[0-9a-f]{8}$/);
+    expect(tempRenamePath("/dir/a.txt")).not.toBe(first);
   });
 });

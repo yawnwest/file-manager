@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Rename no longer overwrites and loses a file when one entry is renamed to another entry's current name (swaps such as `x-y` ↔ `y-x`, or chains). Affected files are parked under a temporary name first and moved back if their rename fails.
+
 ### Changed
 
 - Updated frontend and backend dependencies; resolves all known `pnpm audit` advisories in the dev toolchain.
