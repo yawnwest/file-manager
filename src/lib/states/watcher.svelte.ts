@@ -372,7 +372,8 @@ export class Watcher {
       entry.status = "error";
       entry.message = errMsg(e);
     } finally {
-      this._processing.delete(fileKey(entry.operation, entry.filename));
+      // After a folder change the guard keys belong to the new folder's files (the same name may be queued there)
+      if (gen === this._generation) this._processing.delete(fileKey(entry.operation, entry.filename));
       this._currentEntry = null;
       this._currentJobId = null;
     }

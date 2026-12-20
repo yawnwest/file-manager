@@ -363,6 +363,27 @@ describe("Watcher", () => {
       expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "process_video")).toHaveLength(1);
     });
 
+    it("keeps a file of the new folder guarded when a job of the previous folder ends", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p).endsWith("/fix") ? [fileEntry("clip.mp4")] : []));
+      let rejectFirst!: (e: string) => void;
+      let runs = 0;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd !== "process_video") return Promise.resolve(undefined);
+        return ++runs === 1 ? new Promise((_, rej) => (rejectFirst = rej)) : new Promise(() => {});
+      });
+      await setPath("/a"); // /a/fix/clip.mp4 is processed
+      await setPath("/b"); // /b/fix/clip.mp4 waits until the cancelled job has ended
+      rejectFirst("Cancelled");
+      await drainAsync();
+      expect(runs).toBe(2);
+
+      // a late write event for the file that is now being processed
+      await emit("/b/fix", "/private/b/fix/clip.mp4");
+
+      expect(watcher.log.map((e) => [e.filePath, e.status])).toEqual([["/b/fix/clip.mp4", "processing"]]);
+      expect(runs).toBe(2);
+    });
+
     it("recreates working folders when one is removed from the base folder", async () => {
       await setPath("/videos");
       mockExists.mockResolvedValue(false);
