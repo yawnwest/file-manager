@@ -67,13 +67,22 @@ impl Jobs {
     }
 }
 
+/// Windows: keeps console programs (ffmpeg, ffprobe, taskkill) from opening a console window each time they
+/// run, as the app itself has no console (`windows_subsystem = "windows"`).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn find_binary(name: &str, candidates: &[&str]) -> Command {
-    for path in candidates {
-        if cfg!(target_os = "macos") && Path::new(path).exists() {
-            return Command::new(path);
-        }
-    }
-    Command::new(name)
+    let program = candidates
+        .iter()
+        .find(|path| cfg!(target_os = "macos") && Path::new(path).exists())
+        .copied()
+        .unwrap_or(name);
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
 }
 
 fn ffmpeg_command() -> Command {
@@ -300,8 +309,10 @@ fn kill_pid(pid: u32) {
 
 #[cfg(windows)]
 fn kill_pid(pid: u32) {
+    use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
 
