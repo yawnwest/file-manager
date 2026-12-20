@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { globToRegex, isOrphan, isOrphanFile, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
+import {
+  globToRegex,
+  isEmptyAfterDeletion,
+  isOrphan,
+  isOrphanFile,
+  matchesFilters,
+  normalizeOrphanBase,
+} from "./organizer-filters";
 import type { FilterConfig } from "./organizer-types";
 
 function compiled(includes: string[], excludes: string[]) {
@@ -271,4 +278,18 @@ describe("matchesFilters", () => {
         matchesFilters(".DS_Store", true, filters({ excludeSystemFiles: true }), compiled(["*.DS_Store"], [])),
       ).toBe(false));
   });
+});
+
+describe("isEmptyAfterDeletion", () => {
+  it("is true when every child is deleted too", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", "b"], new Set(["dir/a.txt", "dir/b"]))).toBe(true));
+
+  it("ignores system files", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", ".DS_Store"], new Set(["dir/a.txt"]))).toBe(true));
+
+  it("is false when a child stays", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", "keep.txt"], new Set(["dir/a.txt"]))).toBe(false));
+
+  it("only counts children of this folder", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt"], new Set(["other/a.txt", "dir/sub/a.txt"]))).toBe(false));
 });

@@ -4,7 +4,7 @@ import { exists, readDir, rename, stat } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { globToRegex, isEntryEmpty, isOrphanFile, matchesFilters } from "./organizer-filters";
+import { globToRegex, isEmptyAfterDeletion, isEntryEmpty, isOrphanFile, matchesFilters } from "./organizer-filters";
 import {
   computeNewName,
   formatDuration,
@@ -242,6 +242,8 @@ export class Organizer {
     this._state = "deleting";
     try {
       const eligibleEntries: Entry[] = [];
+      const eligiblePaths = new SvelteSet<string>();
+      // Reverse order visits the contents of a folder before the folder itself
       for (const entry of [...this._entries].reverse()) {
         if (entry.ignored) continue;
         const fullPath = `${this.path}/${entry.path}`;
@@ -250,11 +252,12 @@ export class Organizer {
             entry.status = { ok: false, message: "Not found" };
             continue;
           }
-          if (this.filters.isEmpty && !(await isEntryEmpty(fullPath, entry.isFile))) {
+          if (this.filters.isEmpty && !(await this._isEmptyOrWillBe(entry, fullPath, eligiblePaths))) {
             entry.status = { ok: false, message: "Not empty" };
             continue;
           }
           eligibleEntries.push(entry);
+          eligiblePaths.add(entry.path);
         } catch (e) {
           entry.status = { ok: false, message: errMsg(e) };
         }
@@ -435,6 +438,21 @@ export class Organizer {
         await this._restoreParked(entry, currentPath, oldFullPath);
       }
     }
+  }
+
+  /**
+   * Like the scan's "Is empty" check: a folder also counts as empty when everything left in it is about to be
+   * deleted, so a folder holding only empty files goes to the Trash together with them.
+   */
+  private async _isEmptyOrWillBe(entry: Entry, fullPath: string, eligiblePaths: ReadonlySet<string>) {
+    if (await isEntryEmpty(fullPath, entry.isFile)) return true;
+    if (entry.isFile) return false;
+    const children = await readDir(fullPath);
+    return isEmptyAfterDeletion(
+      entry.path,
+      children.map((c) => c.name),
+      eligiblePaths,
+    );
   }
 
   /** Moves a file parked under a temporary name back to its original path after its rename failed. */

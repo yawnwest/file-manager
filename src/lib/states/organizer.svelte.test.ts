@@ -393,6 +393,47 @@ describe("Organizer", () => {
         expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
       });
 
+      describe("folder that is only empty once its listed contents are deleted", () => {
+        beforeEach(async () => {
+          organizer.scanConfig.recursive = true;
+          mockExists.mockResolvedValue(true);
+          mockInvoke.mockResolvedValue(undefined);
+          // on disk, dir/ still holds empty.txt (and a system file) until the deletion runs
+          mockReadDir.mockImplementation(async (p) =>
+            String(p) === "/test" ? [folder("dir")] : [file("empty.txt"), file(".DS_Store")],
+          );
+          mockIsEntryEmpty.mockImplementation(async (p) => String(p) === "/test/dir/empty.txt");
+          await triggerScan();
+        });
+
+        it("deletes the folder together with its contents", async () => {
+          expect(organizer.entries.map((e) => e.path)).toEqual(["dir", "dir/empty.txt"]);
+
+          await organizer.deleteAll();
+
+          expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/dir"] });
+          expect(organizer.entries.map((e) => e.status)).toEqual([{ ok: true }, { ok: true }]);
+        });
+
+        it("keeps the folder when one of its contents is ignored", async () => {
+          organizer.entries[1].ignored = true;
+
+          await organizer.deleteAll();
+
+          expect(mockInvoke).not.toHaveBeenCalled();
+          expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
+        });
+
+        it("keeps the folder when a new file appeared in it since the scan", async () => {
+          mockReadDir.mockResolvedValue([file("empty.txt"), file("new.txt")]);
+
+          await organizer.deleteAll();
+
+          expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/dir/empty.txt"] });
+          expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
+        });
+      });
+
       it("deletes a file that is still empty", async () => {
         mockReadDir.mockResolvedValue([file("empty.txt")]);
         mockIsEntryEmpty.mockResolvedValue(true);

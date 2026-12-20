@@ -16,6 +16,18 @@ export async function isEntryEmpty(fullPath: string, isFile: boolean): Promise<b
   }
 }
 
+/**
+ * Whether the folder at `folderRelPath` is empty once `deletedPaths` (relative paths) are deleted: every child
+ * on disk is either a system file or deleted along with it.
+ */
+export function isEmptyAfterDeletion(
+  folderRelPath: string,
+  childNames: string[],
+  deletedPaths: ReadonlySet<string>,
+): boolean {
+  return childNames.every((name) => SYSTEM_FILES.has(name) || deletedPaths.has(`${folderRelPath}/${name}`));
+}
+
 export function globToRegex(pattern: string): RegExp | null {
   // gitignore semantics:
   // - No '/' in pattern → match against basename (anywhere in path)
