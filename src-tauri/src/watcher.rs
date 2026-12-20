@@ -9,15 +9,20 @@ use tokio::time::{Duration, timeout};
 
 const CANCELLED: &str = "Cancelled";
 
-/// Running and cancelled video jobs. A job id is chosen by the frontend for each `process_video` call.
+/// Running and cancelled video jobs. The frontend gets a job id from `new_video_job` for each `process_video`
+/// call. Ids are unique while the app runs, also across reloads of the webview, which restart the frontend.
 ///
-/// Cancelling is remembered per job, so a cancel that arrives before ffmpeg is spawned (e.g. while
-/// ffprobe still runs) is not lost: the job then stops before spawning ffmpeg or deleting its input.
+/// Cancelling is remembered per job from the moment its id is handed out, so a cancel that arrives before
+/// `process_video` or ffmpeg starts (e.g. while ffprobe still runs) is not lost: the job then stops before
+/// spawning ffmpeg or deleting its input. A cancel for a finished job is ignored.
 #[derive(Default)]
 pub struct Jobs(Mutex<JobsInner>);
 
 #[derive(Default)]
 struct JobsInner {
+    next_id: u64,
+    /// Ids handed out and not yet finished; only these can be cancelled
+    active: HashSet<u64>,
     running: HashMap<u64, u32>,
     cancelled: HashSet<u64>,
 }
@@ -27,8 +32,20 @@ impl Jobs {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A new job id, never handed out before while the app runs.
+    fn allocate(&self) -> u64 {
+        let mut inner = self.lock();
+        inner.next_id += 1;
+        let job = inner.next_id;
+        inner.active.insert(job);
+        job
+    }
+
     fn cancel(&self, job: u64) {
         let mut inner = self.lock();
+        if !inner.active.contains(&job) {
+            return;
+        }
         inner.cancelled.insert(job);
         if let Some(&pid) = inner.running.get(&job) {
             kill_pid(pid);
@@ -57,6 +74,7 @@ impl Jobs {
     /// Forgets the job once `process_video` returns.
     fn finish(&self, job: u64) {
         let mut inner = self.lock();
+        inner.active.remove(&job);
         inner.running.remove(&job);
         inner.cancelled.remove(&job);
     }
@@ -327,6 +345,11 @@ pub async fn check_ffmpeg() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn new_video_job(jobs: State<'_, Jobs>) -> Result<u64, String> {
+    Ok(jobs.allocate())
+}
+
+#[tauri::command]
 pub async fn cancel_video(job_id: u64, jobs: State<'_, Jobs>) -> Result<(), String> {
     jobs.cancel(job_id);
     Ok(())
@@ -521,18 +544,53 @@ mod tests {
     #[test]
     fn jobs_refuse_to_register_a_cancelled_job() {
         let jobs = Jobs::default();
-        jobs.cancel(1);
-        assert!(jobs.is_cancelled(1));
-        assert!(!jobs.register(1, u32::MAX));
+        let job = jobs.allocate();
+        jobs.cancel(job);
+        assert!(jobs.is_cancelled(job));
+        assert!(!jobs.register(job, u32::MAX));
         assert!(jobs.lock().running.is_empty());
     }
 
     #[test]
     fn jobs_cancel_only_the_named_job() {
         let jobs = Jobs::default();
-        jobs.cancel(1);
-        assert!(!jobs.is_cancelled(2));
-        assert!(jobs.register(2, u32::MAX));
+        let (one, two) = (jobs.allocate(), jobs.allocate());
+        jobs.cancel(one);
+        assert!(!jobs.is_cancelled(two));
+        assert!(jobs.register(two, u32::MAX));
+    }
+
+    #[test]
+    fn jobs_hand_out_unique_ids() {
+        let jobs = Jobs::default();
+        let (a, b) = (jobs.allocate(), jobs.allocate());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn jobs_keep_a_cancel_that_arrives_before_the_job_starts() {
+        let jobs = Jobs::default();
+        let job = jobs.allocate();
+        jobs.cancel(job); // process_video has not run yet
+        assert!(jobs.is_cancelled(job));
+        assert!(!jobs.register(job, u32::MAX));
+    }
+
+    #[test]
+    fn jobs_ignore_a_cancel_for_a_job_that_finished() {
+        let jobs = Jobs::default();
+        let job = jobs.allocate();
+        jobs.finish(job);
+        jobs.cancel(job); // too late: nothing to cancel, and nothing remembered
+        assert!(!jobs.is_cancelled(job));
+        assert!(jobs.lock().cancelled.is_empty());
+    }
+
+    #[test]
+    fn jobs_ignore_a_cancel_for_an_id_never_handed_out() {
+        let jobs = Jobs::default();
+        jobs.cancel(42);
+        assert!(jobs.lock().cancelled.is_empty());
     }
 
     #[test]
@@ -555,8 +613,9 @@ mod tests {
         runtime.block_on(async {
             let mut child = Command::new("sleep").arg("30").spawn().unwrap();
             let jobs = Jobs::default();
-            assert!(jobs.register(4, child.id().unwrap()));
-            jobs.cancel(4);
+            let job = jobs.allocate();
+            assert!(jobs.register(job, child.id().unwrap()));
+            jobs.cancel(job);
             let status = timeout(Duration::from_secs(5), child.wait())
                 .await
                 .expect("process was not killed")
@@ -572,10 +631,11 @@ mod tests {
             .build()
             .unwrap();
         let jobs = Jobs::default();
-        jobs.cancel(5);
+        let job = jobs.allocate();
+        jobs.cancel(job);
         // a non-existent input would otherwise fail differently (in ffprobe/ffmpeg)
         let result = runtime.block_on(process_video_job(
-            5,
+            job,
             "/definitely/missing/clip.mp4",
             "rotate_left",
             "/definitely/missing/tmp",

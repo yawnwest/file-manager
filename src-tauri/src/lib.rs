@@ -66,6 +66,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             watcher::check_ffmpeg,
+            watcher::new_video_job,
             watcher::process_video,
             watcher::cancel_video,
             watcher::get_video_duration,

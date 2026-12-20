@@ -544,11 +544,13 @@ describe("Watcher", () => {
       expect(entry.message).toBe("Cancelled");
     });
 
-    it("uses a new job id for every run", async () => {
+    it("takes each job id from the backend, so ids stay unique across reloads of the window", async () => {
       setupProcessing();
-      mockInvoke.mockImplementation((cmd: unknown) =>
-        cmd === "process_video" ? Promise.reject("boom") : Promise.resolve(undefined),
-      );
+      let nextId = 100;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "new_video_job") return Promise.resolve(nextId++);
+        return cmd === "process_video" ? Promise.reject("boom") : Promise.resolve(undefined);
+      });
       await setPath("/test");
       const entry = watcher.log[0];
       expect(entry.status).toBe("error");
@@ -558,8 +560,24 @@ describe("Watcher", () => {
       const jobIds = mockInvoke.mock.calls
         .filter(([cmd]) => cmd === "process_video")
         .map(([, args]) => (args as { jobId: number }).jobId);
-      expect(jobIds).toHaveLength(2);
-      expect(new Set(jobIds).size).toBe(2);
+      expect(jobIds).toEqual([100, 101]);
+    });
+
+    it("does not lose a cancel that comes while the job id is still being requested", async () => {
+      setupProcessing();
+      let resolveId!: (id: number) => void;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "new_video_job") return new Promise<number>((res) => (resolveId = res));
+        return cmd === "process_video" ? new Promise(() => {}) : Promise.resolve(undefined);
+      });
+      await setPath("/test");
+      expect(watcher.log[0].status).toBe("processing");
+
+      const cancelled = watcher.cancelCurrent();
+      resolveId(7);
+      await cancelled;
+
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_video", { jobId: 7 });
     });
 
     it("queues a file again that was replaced while processing (the backend kept it)", async () => {

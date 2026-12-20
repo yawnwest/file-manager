@@ -64,9 +64,12 @@ export class Watcher {
   private _nextId = 0;
   private _running = false;
   private _currentEntry: LogEntry | null = null;
-  /** Backend job id of the running `process_video` call; new for every run, so a retry is never cancelled early. */
-  private _currentJobId: number | null = null;
-  private _nextJobId = 0;
+  /**
+   * Backend job id of the running `process_video` call, still being requested while it is a pending promise.
+   * The backend hands out the ids, so they never repeat while the app runs, not even after a reload of the
+   * window, which restarts this class while jobs of the previous page may still run.
+   */
+  private _currentJobId: Promise<number> | null = null;
   private _queue: LogEntry[] = [];
   /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
@@ -347,7 +350,8 @@ export class Watcher {
     }
     this._running = true;
     this._currentEntry = entry;
-    this._currentJobId = this._nextJobId++;
+    const jobId = invoke<number>("new_video_job");
+    this._currentJobId = jobId;
     entry.status = "processing";
 
     const gen = this._generation;
@@ -355,7 +359,7 @@ export class Watcher {
     try {
       const base = this._activePath;
       const warning = await invoke<string | null>("process_video", {
-        jobId: this._currentJobId,
+        jobId: await jobId,
         input: entry.filePath,
         operation: entry.operation,
         tmpDir: `${base}/${TMP_DIR}`,
@@ -379,9 +383,13 @@ export class Watcher {
   }
 
   async cancelCurrent() {
-    if (!this._running || this._currentJobId === null) return;
-    // The backend remembers the cancel even before ffmpeg runs and then rejects process_video with "Cancelled"
-    await invoke("cancel_video", { jobId: this._currentJobId }).catch(() => {});
+    const job = this._currentJobId;
+    if (!this._running || job === null) return;
+    const jobId = await job.catch(() => null);
+    if (jobId === null) return;
+    // The backend remembers the cancel even before process_video or ffmpeg runs and then rejects process_video
+    // with "Cancelled"
+    await invoke("cancel_video", { jobId }).catch(() => {});
   }
 
   clearFinished() {
