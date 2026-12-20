@@ -46,14 +46,28 @@ export function globToRegex(pattern: string): RegExp | null {
   }
 }
 
-export function isOrphan(siblingExtensions: Set<string>, partnerExtensions: string[]): boolean {
+export function isOrphan(siblingExtensions: ReadonlySet<string>, partnerExtensions: string[]): boolean {
   return !partnerExtensions.some((ext) => siblingExtensions.has(ext));
 }
 
-// Camera sidecar files (e.g. IMG_O1234.AAE) use _O prefix; the partner JPEG omits it.
-// Replaces the first _o so IMG_O1234 → IMG_1234, enabling partner lookup under the main base.
+// Camera sidecar files (e.g. IMG_O1234.AAE) use an _O prefix before the image number; the partner JPEG omits it.
+// Replaces the first _o that is followed by a digit, so IMG_O1234 → IMG_1234 while names like photo_of_cat stay as
+// they are. Expects a lowercased base.
 export function normalizeOrphanBase(base: string): string {
-  return base.replace("_o", "_");
+  return base.replace(/_o(?=\d)/, "_");
+}
+
+/**
+ * Whether a file with the lowercased `base` has no partner among its siblings.
+ * `siblingsByBase` maps each lowercased base name in the directory to its lowercased extensions.
+ */
+export function isOrphanFile(
+  base: string,
+  siblingsByBase: ReadonlyMap<string, ReadonlySet<string>>,
+  partnerExtensions: string[],
+): boolean {
+  const siblings = siblingsByBase.get(normalizeOrphanBase(base));
+  return !siblings || isOrphan(siblings, partnerExtensions);
 }
 
 export function matchesFilters(

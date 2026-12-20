@@ -207,6 +207,22 @@ describe("Organizer", () => {
     });
   });
 
+  describe("orphan filter", () => {
+    it("lists only files without a partner, including camera _O sidecars", async () => {
+      organizer.filters.orphanCheck = { partnerExtensions: ["jpg"] };
+      mockReadDir.mockResolvedValue([
+        file("photo_of_cat.raf"),
+        file("photo_of_cat.jpg"),
+        file("lonely.raf"),
+        file("IMG_O1234.AAE"),
+        file("IMG_1234.JPG"),
+        file("IMG_O5678.AAE"),
+      ]);
+      await triggerScan();
+      expect(organizer.entries.map((e) => e.path)).toEqual(["IMG_O5678.AAE", "lonely.raf"]);
+    });
+  });
+
   describe("recursive scan", () => {
     it("includes nested entries with relative paths", async () => {
       organizer.scanConfig.recursive = true;

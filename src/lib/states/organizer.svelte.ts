@@ -4,7 +4,7 @@ import { exists, readDir, rename, stat } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { globToRegex, isEntryEmpty, isOrphan, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
+import { globToRegex, isEntryEmpty, isOrphanFile, matchesFilters } from "./organizer-filters";
 import { computeNewName, formatDuration, sourcesNeedingTempName, tempRenamePath } from "./organizer-rename";
 import type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
 
@@ -601,8 +601,7 @@ export class Organizer {
             if (siblingMap) {
               const [base] = lowerSplit(entry.name ?? "");
               // _O/_o prefix (IMG_O1234) maps to the main file base (IMG_1234); only non-_O partners count
-              const normSiblings = siblingMap.get(normalizeOrphanBase(base));
-              passesOrphanCheck = !normSiblings || isOrphan(normSiblings, this.filters.orphanCheck!.partnerExtensions);
+              passesOrphanCheck = isOrphanFile(base, siblingMap, this.filters.orphanCheck!.partnerExtensions);
             }
             if (passesOrphanCheck) {
               result.push({ path: entryRelPath, isFile: true, ignored: false });

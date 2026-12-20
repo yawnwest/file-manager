@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Orphan filter: files whose name contains `_o` at the start of a word (e.g. `photo_of_cat.raf`) were listed as orphans even when their partner existed. Only the camera prefix `_O` followed by a digit (`IMG_O1234`) is normalized now.
 - Rename no longer overwrites and loses a file when one entry is renamed to another entry's current name (swaps such as `x-y` ↔ `y-x`, or chains). Affected files are parked under a temporary name first and moved back if their rename fails.
 
 ### Changed

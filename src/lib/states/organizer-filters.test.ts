@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { globToRegex, isOrphan, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
+import { globToRegex, isOrphan, isOrphanFile, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
 import type { FilterConfig } from "./organizer-types";
 
 function compiled(includes: string[], excludes: string[]) {
@@ -124,20 +124,26 @@ describe("isOrphan", () => {
 describe("normalizeOrphanBase", () => {
   it("replaces _o with _: img_o1234 → img_1234", () => expect(normalizeOrphanBase("img_o1234")).toBe("img_1234"));
   it("no _o present → unchanged", () => expect(normalizeOrphanBase("img_1234")).toBe("img_1234"));
-  it("_o at end → trailing underscore (no real partner would match)", () =>
-    expect(normalizeOrphanBase("img_1234_o")).toBe("img_1234_"));
-  it("only the first _o is replaced", () => expect(normalizeOrphanBase("img_o1234_o")).toBe("img_1234_o"));
+  it("_o at end → unchanged", () => expect(normalizeOrphanBase("img_1234_o")).toBe("img_1234_o"));
+  it("only the first _o before a digit is replaced", () =>
+    expect(normalizeOrphanBase("img_o1234_o5")).toBe("img_1234_o5"));
   it("uppercase _O is not replaced — expects pre-lowercased input", () =>
     expect(normalizeOrphanBase("IMG_O1234")).toBe("IMG_O1234"));
-  it("_o mid-word is also replaced (known limitation: not restricted to iPhone _O prefix)", () =>
-    expect(normalizeOrphanBase("yellow_oak")).toBe("yellow_ak"));
+  it("_o starting a word is not replaced", () => {
+    expect(normalizeOrphanBase("yellow_oak")).toBe("yellow_oak");
+    expect(normalizeOrphanBase("photo_of_cat")).toBe("photo_of_cat");
+  });
+  it("finds the camera prefix after a word that starts with _o", () =>
+    expect(normalizeOrphanBase("trip_old_o0042")).toBe("trip_old_0042"));
 });
 
-describe("orphan check with _o normalization (as used in _scanDir)", () => {
-  function check(base: string, siblingMap: Map<string, Set<string>>, partners: string[]): boolean {
-    const normSiblings = siblingMap.get(normalizeOrphanBase(base));
-    return !normSiblings || isOrphan(normSiblings, partners);
-  }
+describe("isOrphanFile", () => {
+  const check = isOrphanFile;
+
+  it("photo_of_cat.raf is NOT orphan when photo_of_cat.jpg exists", () => {
+    const map = new Map([["photo_of_cat", new Set(["raf", "jpg"])]]);
+    expect(check("photo_of_cat", map, ["jpg"])).toBe(false);
+  });
 
   it("IMG_O1234.AAE is NOT orphan when IMG_1234.JPG exists", () => {
     const map = new Map([
