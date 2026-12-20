@@ -40,9 +40,13 @@ async fn move_file(from: String, to: String) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Async with spawn_blocking: trashing many files takes a while and must not block the main thread.
 #[tauri::command]
-fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
-    trash::delete_all(paths).map_err(|e| e.to_string())
+async fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || trash::delete_all(paths))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 use tauri::Manager;

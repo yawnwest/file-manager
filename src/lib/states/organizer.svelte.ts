@@ -297,8 +297,13 @@ export class Organizer {
         await invoke("move_to_trash", { paths });
         for (const entry of eligibleEntries) entry.status = { ok: true };
       } catch (e) {
+        // The Trash reports one error for the whole batch, possibly after moving some of it:
+        // whatever is gone from its place was trashed
         const message = errMsg(e);
-        for (const entry of eligibleEntries) entry.status = { ok: false, message };
+        for (const entry of eligibleEntries) {
+          const stillThere = await exists(`${this.path}/${entry.path}`).catch(() => true);
+          entry.status = stillThere ? { ok: false, message } : { ok: true };
+        }
       }
     } finally {
       this._state = "done";

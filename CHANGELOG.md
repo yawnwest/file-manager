@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Delete all: when moving to the Trash failed part way, every entry was reported as failed, including those already in the Trash. Each entry now shows whether it was actually moved. Moving to the Trash also no longer blocks the window while it runs.
 - Organizer: Delete all, Rename all and Move all could run on an outdated list when clicked right after a filter change, before the rescan had started, and a rescan during an operation took over its state. The buttons now stay disabled until the rescan has finished, and a rescan waits for a running operation.
 - Watcher: "fix" did not regenerate missing timestamps, because `-fflags +genpts` was passed as an output option, where it has no effect. It is now applied while reading the input.
 - Watcher: a processed video could replace a file that was put into `output/` under the same name while ffmpeg was running, because the free name was picked before processing. The name is now picked when the video is moved, and existing files are never replaced.

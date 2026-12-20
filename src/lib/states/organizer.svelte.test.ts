@@ -396,6 +396,24 @@ describe("Organizer", () => {
       );
     });
 
+    it("reports per entry what the Trash took when the batch fails part way", async () => {
+      const onDisk = new Set(["/test/a.txt", "/test/b.txt"]);
+      mockExists.mockImplementation(async (p) => onDisk.has(String(p)));
+      mockInvoke.mockImplementation(async (cmd) => {
+        if (cmd !== "move_to_trash") return;
+        onDisk.delete("/test/b.txt"); // trashed before the error
+        throw "a.txt is locked";
+      });
+
+      await organizer.deleteAll();
+
+      expect(organizer.entries.find((e) => e.path === "a.txt")!.status).toEqual({
+        ok: false,
+        message: "a.txt is locked",
+      });
+      expect(organizer.entries.find((e) => e.path === "b.txt")!.status).toEqual({ ok: true });
+    });
+
     it("does not start a second execution when already executing", async () => {
       let resolveExists!: (v: boolean) => void;
       mockExists.mockReturnValueOnce(
