@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-import { exists, readDir, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, mkdir, readDir, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import { Watcher } from "./watcher.svelte";
 
@@ -209,6 +209,69 @@ describe("Watcher", () => {
       });
       await setPath("/test");
       expect(watcher.log.length).toBe(0);
+    });
+  });
+
+  describe("watch events", () => {
+    type WatchCallback = Parameters<typeof watch>[1];
+    // Works whether the watcher calls watch() once with all paths or once per path
+    let watchers: { paths: string[]; cb: WatchCallback }[];
+
+    beforeEach(() => {
+      watchers = [];
+      mockWatch.mockImplementation(async (paths, cb) => {
+        watchers.push({ paths: [paths].flat().map(String), cb });
+        return () => {};
+      });
+      mockStat.mockImplementation((path: string | URL) =>
+        Promise.resolve(path.toString().endsWith(".mp4") ? FILE : DIRECTORY),
+      );
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "process_video" ? new Promise(() => {}) : Promise.resolve(undefined),
+      );
+    });
+
+    /** Delivers an event for `filePath` to the watcher(s) registered for `watchedPath`. */
+    async function emit(watchedPath: string, filePath: string) {
+      const targets = watchers.filter((w) => w.paths.includes(watchedPath));
+      expect(targets, `no watcher for ${watchedPath}`).not.toHaveLength(0);
+      for (const { cb } of targets) cb({ type: "any", paths: [filePath], attrs: {} } as never);
+      await drainAsync();
+    }
+
+    it("watches the base folder and each operation folder separately", async () => {
+      await setPath("/videos");
+      expect(watchers.flatMap((w) => w.paths).sort()).toEqual([
+        "/videos",
+        "/videos/fix",
+        "/videos/rotate_left",
+        "/videos/rotate_right",
+      ]);
+    });
+
+    it("takes the operation from the watched folder, even for canonical event paths", async () => {
+      await setPath("/videos");
+      await emit("/videos/rotate_right", "/private/videos/rotate_right/clip.mp4");
+      expect(watcher.log).toHaveLength(1);
+      expect(watcher.log[0]).toMatchObject({ operation: "rotate_right", filename: "clip.mp4" });
+    });
+
+    it("ignores videos placed directly in a base folder that is itself named like an operation", async () => {
+      await setPath("/videos/fix");
+      await emit("/videos/fix", "/videos/fix/clip.mp4");
+      expect(watcher.log).toEqual([]);
+      expect(mockInvoke).not.toHaveBeenCalledWith("process_video", expect.anything());
+
+      await emit("/videos/fix/fix", "/videos/fix/fix/clip.mp4");
+      expect(watcher.log).toHaveLength(1);
+      expect(watcher.log[0].operation).toBe("fix");
+    });
+
+    it("recreates working folders when one is removed from the base folder", async () => {
+      await setPath("/videos");
+      mockExists.mockResolvedValue(false);
+      await emit("/videos", "/private/videos/output");
+      expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/output", { recursive: true });
     });
   });
 

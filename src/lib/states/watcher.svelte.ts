@@ -70,7 +70,7 @@ export class Watcher {
   private _queue: LogEntry[] = [];
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
-  private _unwatch: UnwatchFn | null = null;
+  private _unwatchers: UnwatchFn[] = [];
   private _debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private _activePath = "";
   private _generation = 0;
@@ -156,35 +156,44 @@ export class Watcher {
 
     const base = this._basePath;
     this._activePath = base;
-    const watchPaths = [base, ...SUBFOLDERS.map((op) => `${base}/${op}`)];
 
     for (const op of SUBFOLDERS) {
       const entries = await readDir(`${base}/${op}`);
       if (gen !== this._generation) return;
       for (const entry of entries) {
-        void this._onFileCreated(`${base}/${op}/${entry.name}`, gen).catch(() => {});
+        void this._onFileCreated(`${base}/${op}/${entry.name}`, op, gen).catch(() => {});
       }
     }
 
-    this._unwatch = await watch(watchPaths, (event) => {
-      for (const filePath of event.paths) {
-        void this._onWatchEvent(filePath, gen).catch(() => {});
-      }
-    });
+    // One watcher per operation folder: the operation comes from the folder being watched, not from the
+    // event path's parent name, so a video dropped into a base folder that is itself named "fix" is ignored.
+    // Event paths are canonical (e.g. /private/tmp for /tmp), so they are never compared with `base`.
+    const unwatchers = await Promise.all([
+      watch(base, (event) => {
+        for (const rawPath of event.paths) {
+          void this._onBaseEvent(rawPath, gen).catch(() => {});
+        }
+      }),
+      ...SUBFOLDERS.map((op) =>
+        watch(`${base}/${op}`, (event) => {
+          for (const rawPath of event.paths) {
+            void this._onWatchEvent(rawPath, op, gen).catch(() => {});
+          }
+        }),
+      ),
+    ]);
 
     if (gen !== this._generation) {
-      this._unwatch();
-      this._unwatch = null;
+      for (const unwatch of unwatchers) unwatch();
       return;
     }
+    this._unwatchers = unwatchers;
     this._watching = true;
   }
 
   private _stopWatching() {
-    if (this._unwatch) {
-      this._unwatch();
-      this._unwatch = null;
-    }
+    for (const unwatch of this._unwatchers) unwatch();
+    this._unwatchers = [];
     this._watching = false;
     if (this._activePath) void this._clearTmp(this._activePath).catch(() => {});
     this._activePath = "";
@@ -200,15 +209,18 @@ export class Watcher {
     }
   }
 
-  private async _onWatchEvent(rawPath: string, gen: number) {
+  /** Recreates the working folders when one of them is removed or renamed. */
+  private async _onBaseEvent(rawPath: string, gen: number) {
+    if (gen !== this._generation) return;
+    const name = normalizePath(rawPath).split("/").pop() ?? "";
+    if ([...SUBFOLDERS, "output", "tmp"].includes(name)) {
+      await this._ensureSubfolders();
+    }
+  }
+
+  private async _onWatchEvent(rawPath: string, operation: Operation, gen: number) {
     if (gen !== this._generation) return;
     const filePath = normalizePath(rawPath);
-    const base = this._basePath;
-    const knownFolders = [...SUBFOLDERS, "output", "tmp"];
-    if (knownFolders.some((f) => filePath === `${base}/${f}`)) {
-      await this._ensureSubfolders();
-      return;
-    }
 
     const queuedIdx = this._queue.findIndex((e) => e.filePath === filePath);
     if (queuedIdx !== -1) {
@@ -222,7 +234,7 @@ export class Watcher {
         return;
       }
     }
-    void this._onFileCreated(filePath, gen).catch(() => {});
+    void this._onFileCreated(filePath, operation, gen).catch(() => {});
   }
 
   private async _waitUntilStable(filePath: string): Promise<void> {
@@ -241,17 +253,13 @@ export class Watcher {
     }
   }
 
-  private async _onFileCreated(rawPath: string, gen: number) {
+  private async _onFileCreated(rawPath: string, operation: Operation, gen: number) {
     if (gen !== this._generation) return;
     const filePath = normalizePath(rawPath);
     if (this._processing.has(filePath)) return;
     if (this._waiting.has(filePath)) return;
 
-    const parts = filePath.split("/");
-    const filename = parts[parts.length - 1];
-    const folder = parts[parts.length - 2] as Operation;
-
-    if (!SUBFOLDERS.includes(folder)) return;
+    const filename = filePath.split("/").pop() ?? "";
     if (SYSTEM_FILES.has(filename)) return;
     const ext = filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
     if (!VIDEO_EXTENSIONS.has(ext)) return;
@@ -274,7 +282,7 @@ export class Watcher {
 
     if (gen !== this._generation) return;
 
-    await this._enqueue(filePath, filename, folder);
+    await this._enqueue(filePath, filename, operation);
   }
 
   private async _enqueue(filePath: string, filename: string, operation: Operation) {
