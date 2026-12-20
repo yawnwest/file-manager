@@ -244,6 +244,7 @@ export class Organizer {
     try {
       const eligibleEntries: Entry[] = [];
       const eligiblePaths = new SvelteSet<string>();
+      const ignoredPaths = this._entries.filter((e) => e.ignored).map((e) => e.path);
       // Reverse order visits the contents of a folder before the folder itself
       for (const entry of [...this._entries].reverse()) {
         if (entry.ignored) continue;
@@ -251,6 +252,11 @@ export class Organizer {
         try {
           if (!(await exists(fullPath))) {
             entry.status = { ok: false, message: "Not found" };
+            continue;
+          }
+          // Trashing the folder would take the ignored entry with it; its other entries are trashed one by one
+          if (!entry.isFile && ignoredPaths.some((p) => p.startsWith(`${entry.path}/`))) {
+            entry.status = { ok: false, message: "Contains ignored entries" };
             continue;
           }
           if (this.filters.isEmpty && !(await this._isEmptyOrWillBe(entry, fullPath, eligiblePaths))) {

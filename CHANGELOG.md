@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Delete all: an entry marked as ignored was moved to the Trash anyway when its folder was listed too, because the whole folder was trashed. Such a folder is now kept ("Contains ignored entries") and only its other listed entries are deleted.
 - Watcher: rotating WebM videos encoded as VP8 or AV1 always failed, because unknown codecs fell back to H.264, which WebM does not accept. VP8 is re-encoded with libvpx and AV1 with libsvtav1 now.
 - Rename with `$<length>`: switching folders while video lengths were still being read could put the length of a video from the previous folder into the name of a same-named video in the new one. Lengths are now always read for the current folder.
 - Delete all with "Is empty" and Recursive: a folder that the scan listed because it only held empty entries was refused with "Not empty", since its contents were still on disk when it was checked. Such a folder now goes to the Trash together with its contents, unless one of them is ignored or something new appeared in it.

@@ -324,6 +324,23 @@ describe("Organizer", () => {
       expect(organizer.entries[1].status?.ok).toBe(true);
     });
 
+    it("never trashes an ignored entry together with its folder", async () => {
+      organizer.scanConfig.recursive = true;
+      mockReadDir.mockImplementation(async (p) =>
+        String(p) === "/test" ? [folder("a")] : [file("keep.jpg"), file("drop.jpg")],
+      );
+      await triggerScan();
+      expect(organizer.entries.map((e) => e.path)).toEqual(["a", "a/drop.jpg", "a/keep.jpg"]);
+      organizer.entries[2].ignored = true;
+
+      await organizer.deleteAll();
+
+      expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/a/drop.jpg"] });
+      expect(organizer.entries[0].status).toEqual({ ok: false, message: "Contains ignored entries" });
+      expect(organizer.entries[1].status).toEqual({ ok: true });
+      expect(organizer.entries[2].status).toBeUndefined();
+    });
+
     it("marks entry Not found when file does not exist", async () => {
       mockExists.mockResolvedValue(false);
       await organizer.deleteAll();
@@ -447,7 +464,7 @@ describe("Organizer", () => {
           await organizer.deleteAll();
 
           expect(mockInvoke).not.toHaveBeenCalled();
-          expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
+          expect(organizer.entries[0].status).toEqual({ ok: false, message: "Contains ignored entries" });
         });
 
         it("keeps the folder when a new file appeared in it since the scan", async () => {
