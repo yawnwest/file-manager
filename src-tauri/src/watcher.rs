@@ -147,7 +147,10 @@ fn rotate_codec_args(codec: &str) -> Vec<&'static str> {
         "h264" => vec!["-c:v:0", "libx264", "-crf:v:0", "18"],
         // hvc1 instead of ffmpeg's default hev1, or QuickTime/Photos refuse MP4/MOV; Matroska ignores the tag
         "hevc" => vec!["-c:v:0", "libx265", "-crf:v:0", "18", "-tag:v:0", "hvc1"],
+        // VP8 only has constrained quality: crf needs a bitrate cap
+        "vp8" => vec!["-c:v:0", "libvpx", "-crf:v:0", "10", "-b:v:0", "10M"],
         "vp9" => vec!["-c:v:0", "libvpx-vp9", "-crf:v:0", "18", "-b:v:0", "0"],
+        "av1" => vec!["-c:v:0", "libsvtav1", "-crf:v:0", "24"],
         "prores" => vec!["-c:v:0", "prores_ks", "-profile:v:0", "3"],
         "mjpeg" => vec!["-c:v:0", "mjpeg", "-q:v:0", "2"],
         "theora" => vec!["-c:v:0", "libtheora", "-q:v:0", "7"],
@@ -487,9 +490,18 @@ mod tests {
     }
 
     #[test]
+    fn rotate_codec_args_keep_webm_codecs() {
+        // WebM only accepts VP8, VP9 and AV1, so falling back to H.264 makes the rotation fail
+        assert_eq!(rotate_codec_args("vp8")[1], "libvpx");
+        assert_eq!(rotate_codec_args("av1")[1], "libsvtav1");
+    }
+
+    #[test]
     fn rotate_codec_args_only_target_the_first_video_stream() {
         for codec in [
             "h264",
+            "vp8",
+            "av1",
             "hevc",
             "vp9",
             "prores",
