@@ -50,13 +50,11 @@ export function applyRename(
   }
   newStem = newStem.replace(/[/\\]/g, "_").replace(/\0/g, "");
 
-  if (isFile) {
-    if (ext && newStem.endsWith(ext)) {
-      return newStem;
-    }
-    return newStem + ext;
-  }
-  return newStem;
+  const newName = isFile && !(ext && newStem.endsWith(ext)) ? newStem + ext : newStem;
+  // An empty pattern result would leave only the extension (a hidden file) or no name at all; . and .. are no
+  // names either. Such entries are treated like ones the pattern does not match.
+  if (newName === ext || newName === "." || newName === "..") return null;
+  return newName;
 }
 
 /**
