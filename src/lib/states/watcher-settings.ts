@@ -1,6 +1,9 @@
 import { appConfigDir, join } from "@tauri-apps/api/path";
 import { mkdir, readTextFile, rename, writeTextFile } from "@tauri-apps/plugin-fs";
 
+/** The settings file in the app's config folder; `.tmp` is appended while it is written */
+export const SETTINGS_FILE = "watcher.json";
+
 export interface WatcherSettings {
   /** The folder watched last; empty when none */
   folder: string;
@@ -32,7 +35,7 @@ export function parseWatcherSettings(text: string): WatcherSettings {
 export class WatcherSettingsStore implements FolderStore {
   private async file(): Promise<{ dir: string; path: string }> {
     const dir = await appConfigDir();
-    return { dir, path: await join(dir, "watcher.json") };
+    return { dir, path: await join(dir, SETTINGS_FILE) };
   }
 
   async loadFolder(): Promise<string> {

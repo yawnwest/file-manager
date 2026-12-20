@@ -1,13 +1,13 @@
 <script lang="ts">
   import { Watcher, SUBFOLDERS, type Operation } from "../states/watcher.svelte";
-  import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import type { Event } from "@tauri-apps/api/event";
   import { message, open } from "@tauri-apps/plugin-dialog";
   import { onDestroy } from "svelte";
   import { cleanPaste } from "../utils/paste-handlers";
   import { errMsg } from "../utils/errors";
   import { dropPositionToCss, type DropView } from "../utils/drop-position";
+  import { ChipDrop } from "../states/chip-drop.svelte";
   import Icon from "./Icon.svelte";
 
   const watcher = new Watcher();
@@ -36,10 +36,6 @@
     }
   }
 
-  /** Files are dragged over the window; the operation chips then show that they take them */
-  let dragging = $state(false);
-  /** The operation chip the files would be dropped onto */
-  let dropTarget: Operation | null = $state(null);
   let dropView: DropView = {
     windows: false,
     physicalWidth: 0,
@@ -49,57 +45,35 @@
     cssHeight: 0,
   };
 
-  /** The operation chip at a drop position; null where files cannot be dropped */
-  function chipAt(position: { x: number; y: number }): Operation | null {
-    if (!watcher.watching) return null;
-    const { x, y } = dropPositionToCss(position, dropView);
-    const chip = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-operation]");
-    return (chip?.dataset.dropOperation as Operation | undefined) ?? null;
-  }
-
-  async function measureView() {
-    const [size, scaleFactor] = await Promise.all([getCurrentWebview().size(), getCurrentWindow().scaleFactor()]);
-    dropView = {
-      windows: navigator.userAgent.includes("Windows"),
-      physicalWidth: size.width,
-      physicalHeight: size.height,
-      scaleFactor,
-      cssWidth: window.innerWidth,
-      cssHeight: window.innerHeight,
-    };
-  }
-
-  async function onDragDrop({ payload }: Event<DragDropEvent>) {
-    if (payload.type === "leave") {
-      dragging = false;
-      dropTarget = null;
-      return;
-    }
-    if (payload.type === "enter") await measureView().catch(() => {});
-    const operation = chipAt(payload.position);
-    if (payload.type !== "drop") {
-      dragging = true;
-      dropTarget = operation;
-      return;
-    }
-    dragging = false;
-    dropTarget = null;
-    if (!operation) return;
-    const failed = await watcher.moveIntoFolder(payload.paths, operation);
-    if (failed.length > 0) {
-      const lines = failed.map((f) => `${f.path.split(/[\\/]/).pop()}: ${f.message}`);
-      await message(lines.join("\n"), {
-        title: failed.length === 1 ? "1 file was not moved" : `${failed.length} files were not moved`,
-        kind: "warning",
-      });
-    }
-  }
+  const chipDrop = new ChipDrop({
+    async measure() {
+      const [size, scaleFactor] = await Promise.all([getCurrentWebview().size(), getCurrentWindow().scaleFactor()]);
+      dropView = {
+        windows: navigator.userAgent.includes("Windows"),
+        physicalWidth: size.width,
+        physicalHeight: size.height,
+        scaleFactor,
+        cssWidth: window.innerWidth,
+        cssHeight: window.innerHeight,
+      };
+    },
+    chipAt(position) {
+      if (!watcher.watching) return null;
+      const { x, y } = dropPositionToCss(position, dropView);
+      const chip = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-operation]");
+      return (chip?.dataset.dropOperation as Operation | undefined) ?? null;
+    },
+    move: (paths, operation) => watcher.moveIntoFolder(paths, operation),
+    async report(title, text) {
+      await message(text, { title, kind: "warning" });
+    },
+  });
 
   $effect(() => {
     let unlisten: (() => void) | undefined;
     let stopped = false;
     getCurrentWebview()
-      .onDragDropEvent(onDragDrop)
+      .onDragDropEvent(({ payload }) => chipDrop.handle(payload))
       .then((fn) => (stopped ? fn() : (unlisten = fn)))
       .catch(console.error);
     return () => {
@@ -154,7 +128,11 @@
     <section class="folders-info">
       {#each SUBFOLDERS as op (op)}
         <button
-          class={["chip", "input", { "drop-zone": dragging && watcher.watching, "drop-target": dropTarget === op }]}
+          class={[
+            "chip",
+            "input",
+            { "drop-zone": chipDrop.dragging && watcher.watching, "drop-target": chipDrop.dropTarget === op },
+          ]}
           data-drop-operation={op}
           onclick={() => showFolder(op)}
           disabled={!watcher.watching}

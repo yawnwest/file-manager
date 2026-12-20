@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/path", () => ({
@@ -13,7 +14,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 }));
 
 import { mkdir, readTextFile, rename, writeTextFile } from "@tauri-apps/plugin-fs";
-import { parseWatcherSettings, WatcherSettingsStore } from "./watcher-settings";
+import { parseWatcherSettings, SETTINGS_FILE, WatcherSettingsStore } from "./watcher-settings";
 
 describe("parseWatcherSettings", () => {
   it("reads the folder", () => {
@@ -49,5 +50,20 @@ describe("WatcherSettingsStore", () => {
     expect(writeTextFile).toHaveBeenCalledWith("/config/watcher.json.tmp", expect.any(String));
     expect(parseWatcherSettings(vi.mocked(writeTextFile).mock.calls[0][1] as string)).toEqual({ folder: "/videos" });
     expect(rename).toHaveBeenCalledWith("/config/watcher.json.tmp", "/config/watcher.json");
+  });
+});
+
+describe("capabilities", () => {
+  it("allow writing the settings file and its temporary file", () => {
+    const file = new URL("../../../src-tauri/capabilities/default.json", import.meta.url);
+    const capabilities = JSON.parse(readFileSync(file, "utf8")) as {
+      permissions: (string | { identifier: string; allow?: { path: string }[] })[];
+    };
+    const writable = capabilities.permissions
+      .filter((p) => typeof p === "object" && p.identifier === "fs:allow-write-text-file")
+      .flatMap((p) => (typeof p === "object" ? (p.allow ?? []) : []))
+      .map((a) => a.path);
+    expect(writable).toContain(`$APPCONFIG/${SETTINGS_FILE}`);
+    expect(writable).toContain(`$APPCONFIG/${SETTINGS_FILE}.tmp`);
   });
 });
