@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { isVideoPath } from "../constants";
-import { applyRename, computeNewName, sourcesNeedingTempName, tempRenamePath } from "./organizer-rename";
+import {
+  applyRename,
+  computeNewName,
+  groupByDepthDeepestFirst,
+  sourcesNeedingTempName,
+  tempRenamePath,
+} from "./organizer-rename";
 import type { Entry } from "./organizer-types";
 
 function entry(path: string, isFile = true): Entry {
@@ -175,5 +181,16 @@ describe("tempRenamePath", () => {
     const first = tempRenamePath("/dir/a.txt");
     expect(first).toMatch(/^\/dir\/a\.txt\.fm-renaming-[0-9a-f]{8}$/);
     expect(tempRenamePath("/dir/a.txt")).not.toBe(first);
+  });
+});
+
+describe("groupByDepthDeepestFirst", () => {
+  it("returns the deepest level first and keeps order within a level", () => {
+    const paths = ["a", "a/b", "c", "a/b/x", "a/d"];
+    expect(groupByDepthDeepestFirst(paths, (p) => p)).toEqual([["a/b/x"], ["a/b", "a/d"], ["a", "c"]]);
+  });
+
+  it("returns no levels for no items", () => {
+    expect(groupByDepthDeepestFirst([], (p: string) => p)).toEqual([]);
   });
 });

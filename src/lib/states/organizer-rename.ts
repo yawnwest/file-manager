@@ -92,3 +92,18 @@ export function sourcesNeedingTempName(renames: Iterable<readonly [source: strin
 export function tempRenamePath(path: string): string {
   return `${path}.fm-renaming-${crypto.randomUUID().slice(0, 8)}`;
 }
+
+/**
+ * Groups items by the depth of their relative path (number of `/`), deepest level first, keeping the
+ * original order within a level.
+ */
+export function groupByDepthDeepestFirst<T>(items: readonly T[], pathOf: (item: T) => string): T[][] {
+  const byDepth = new Map<number, T[]>();
+  for (const item of items) {
+    const depth = pathOf(item).split("/").length - 1;
+    const level = byDepth.get(depth);
+    if (level) level.push(item);
+    else byDepth.set(depth, [item]);
+  }
+  return [...byDepth].sort(([a], [b]) => b - a).map(([, level]) => level);
+}

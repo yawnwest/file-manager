@@ -506,18 +506,42 @@ describe("Organizer", () => {
       expect(vi.mocked(rename)).not.toHaveBeenCalled();
     });
 
-    /** In-memory file system where rename overwrites the target, as it does on macOS and Linux. */
+    /**
+     * In-memory file system where rename overwrites the target, as it does on macOS and Linux.
+     * Renaming a folder moves everything below it along.
+     */
     function fakeFs(files: Record<string, string>) {
       const fs = new Map(Object.entries(files));
       mockExists.mockImplementation(async (p) => fs.has(String(p)));
       vi.mocked(rename).mockImplementation(async (from, to) => {
-        const content = fs.get(String(from));
-        if (content === undefined) throw new Error(`ENOENT ${String(from)}`);
-        fs.delete(String(from));
-        fs.set(String(to), content);
+        const src = String(from);
+        const dst = String(to);
+        if (!fs.has(src)) throw new Error(`ENOENT ${src}`);
+        for (const [path, content] of [...fs]) {
+          if (path === src || path.startsWith(`${src}/`)) {
+            fs.delete(path);
+            fs.set(dst + path.slice(src.length), content);
+          }
+        }
       });
       return fs;
     }
+
+    it("renames a folder and the entries inside it", async () => {
+      organizer.scanConfig.recursive = true;
+      organizer.renameConfig.matchPattern = "^(?<stem>[^.]+)";
+      organizer.renameConfig.renamePattern = "x_$<stem>";
+      flushSync();
+      mockReadDir.mockResolvedValueOnce([folder("2024")]).mockResolvedValueOnce([file("a.jpg")]);
+      await triggerScan();
+      expect(organizer.entries.map((e) => e.path)).toEqual(["2024", "2024/a.jpg"]);
+      const fs = fakeFs({ "/test/2024": "DIR", "/test/2024/a.jpg": "A" });
+
+      await organizer.renameAll();
+
+      expect(organizer.entries.map((e) => e.status)).toEqual([{ ok: true }, { ok: true }]);
+      expect(Object.fromEntries(fs)).toEqual({ "/test/x_2024": "DIR", "/test/x_2024/x_a.jpg": "A" });
+    });
 
     it("chain rename keeps every file", async () => {
       // a.txt → renamed_a.txt (target is a source); renamed_a.txt → renamed_renamed_a.txt
