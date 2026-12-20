@@ -3,6 +3,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onDestroy } from "svelte";
   import { cleanPaste } from "../utils/paste-handlers";
+  import Icon from "./Icon.svelte";
 
   const watcher = new Watcher();
   onDestroy(watcher.cleanup);
@@ -38,7 +39,9 @@
         aria-invalid={!watcher.pathIsValid || undefined}
         {@attach cleanPaste}
       />
-      <button onclick={openFolder}>Open …</button>
+      <button class="icon-btn" onclick={openFolder} title="Choose folder …" aria-label="Choose folder">
+        <Icon name="folder" />
+      </button>
       <span class={["status-badge", { active: watcher.watching }]}>
         {watcher.watching ? "● Watching" : "○ Stopped"}
       </span>

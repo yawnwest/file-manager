@@ -7,15 +7,11 @@
   import ActionPanel from "./ActionPanel.svelte";
   import EntriesTable from "./EntriesTable.svelte";
   import FilterPanel from "./FilterPanel.svelte";
+  import Icon from "./Icon.svelte";
+  import ProfileBar from "./ProfileBar.svelte";
 
   const organizer = new Organizer();
   onDestroy(organizer.cleanup);
-
-  let action = $state<"delete" | "move" | "rename">("delete");
-
-  $effect(() => {
-    if (action === "move") organizer.filters.excludeFolders = true;
-  });
 
   async function openFolder() {
     const selected = await open({ directory: true });
@@ -93,13 +89,23 @@
         disabled={organizer.isExecuting}
         {@attach cleanPaste}
       />
-      <button onclick={openFolder} disabled={organizer.isExecuting}>Open …</button>
       <button
+        class="icon-btn"
+        onclick={openFolder}
+        disabled={organizer.isExecuting}
+        title="Choose folder …"
+        aria-label="Choose folder"
+      >
+        <Icon name="folder" />
+      </button>
+      <button
+        class="icon-btn"
+        title="Reload folder"
         onclick={() => organizer.reload()}
         disabled={organizer.state !== "idle" && organizer.state !== "done" && organizer.state !== "scanning"}
         aria-label="Reload folder"
       >
-        ↺
+        <Icon name="reload" />
       </button>
       <label>
         <input type="checkbox" bind:checked={organizer.scanConfig.recursive} disabled={organizer.isExecuting} /> Recursive
@@ -108,14 +114,16 @@
     <p class="error path-error" aria-live="polite">{organizer.pathError}</p>
   </section>
 
+  <ProfileBar {organizer} />
+
   <FilterPanel
     bind:filters={organizer.filters}
     disabled={organizer.isExecuting}
-    lockedExcludeFolders={action === "move"}
+    lockedExcludeFolders={organizer.action === "move"}
   />
 
   <ActionPanel
-    bind:action
+    bind:action={organizer.action}
     {organizer}
     disabled={organizer.isExecuting}
     disabledExecute={!organizer.canExecute}
@@ -129,7 +137,7 @@
     {writeTagsResult}
   />
 
-  <EntriesTable {organizer} {action} />
+  <EntriesTable {organizer} action={organizer.action} />
 </div>
 
 <style>

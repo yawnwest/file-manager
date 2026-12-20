@@ -14,11 +14,12 @@ import {
   sourcesNeedingTempName,
   tempRenamePath,
 } from "./organizer-rename";
-import type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
+import { defaultFilters, defaultRenameConfig, type Profile, type ProfileSection } from "./organizer-profiles";
+import type { Action, Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
 import { createLimiter } from "../utils/limit";
 
 export type { EntryStatus } from "./organizer-types";
-export type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State };
+export type { Action, Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State };
 
 const DEBOUNCE_MS = 300;
 
@@ -38,14 +39,11 @@ export class Organizer {
 
   // --- Scan & filter config ---
   scanConfig: ScanConfig = $state({ recursive: false });
-  filters: FilterConfig = $state({
-    includePatterns: [],
-    excludePatterns: [],
-    excludeFiles: false,
-    excludeFolders: false,
-    excludeSystemFiles: true,
-    isEmpty: false,
-  });
+  filters: FilterConfig = $state(defaultFilters());
+
+  // --- Action ---
+  /** The operation the action panel offers; Move never lists folders. */
+  action: Action = $state("delete");
 
   // --- Operation state ---
   private _state: State = $state("idle");
@@ -56,10 +54,7 @@ export class Organizer {
   readonly moveTargetIsValid = $derived(!this._moveTargetError);
 
   // --- Rename config ---
-  renameConfig: RenameConfig = $state({
-    matchPattern: ".*",
-    renamePattern: "$<filename>",
-  });
+  renameConfig: RenameConfig = $state(defaultRenameConfig());
   private readonly _renameRegexResult = $derived.by(() => {
     if (!this.renameConfig.matchPattern) return { regex: null, error: "" };
     try {
@@ -238,6 +233,9 @@ export class Organizer {
         this._validateMoveTarget();
       });
       $effect(() => {
+        if (this.action === "move") this.filters.excludeFolders = true;
+      });
+      $effect(() => {
         void this._entries;
         if (this.renameConfig.renamePattern.includes("$<length>")) {
           void this._preloadDurations();
@@ -247,6 +245,31 @@ export class Organizer {
   }
 
   // --- Public methods ---
+
+  /** The current settings as a profile named `name`, holding only `sections`. The folder is never part of it. */
+  toProfile(name: string, sections: readonly ProfileSection[]): Profile {
+    const profile: Profile = { name };
+    if (sections.includes("filters")) {
+      profile.filters = { ...$state.snapshot(this.filters), recursive: this.scanConfig.recursive };
+    }
+    if (sections.includes("action")) profile.action = this.action;
+    if (sections.includes("move")) profile.move = $state.snapshot(this.moveConfig);
+    if (sections.includes("rename")) profile.rename = $state.snapshot(this.renameConfig);
+    return profile;
+  }
+
+  /** Sets the sections `profile` holds and leaves the others (and the folder) as they are. */
+  applyProfile(profile: Profile) {
+    if (this.isExecuting) return;
+    if (profile.filters) {
+      const { recursive, ...filters } = $state.snapshot(profile.filters);
+      this.scanConfig.recursive = recursive;
+      this.filters = filters;
+    }
+    if (profile.action) this.action = profile.action;
+    if (profile.move) this.moveConfig = { ...profile.move };
+    if (profile.rename) this.renameConfig = { ...profile.rename };
+  }
 
   reload() {
     if (this.debounceTimer) {
