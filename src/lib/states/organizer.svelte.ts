@@ -77,6 +77,7 @@ export class Organizer {
   private _entries: Entry[] = $state([]);
   private _durationCache = $state(new SvelteMap<string, string>());
   private _durationLoading = $state(0);
+  // Both are replaced on every scan; requests still running from a previous folder write into their own (old) cache
   private _durationRequests = new SvelteMap<string, Promise<string>>();
   private _durationVersion = $state(0);
   readonly entryCount = $derived(this._entries.length);
@@ -132,29 +133,29 @@ export class Organizer {
     if (existing !== undefined) return existing;
     if (!this._isVideoEntry(entry)) return "";
 
-    if (this._durationRequests.has(entry.path)) {
-      return this._durationRequests.get(entry.path)!;
-    }
+    const requests = this._durationRequests;
+    const pending = requests.get(entry.path);
+    if (pending) return pending;
 
+    const cache = this._durationCache;
+    const fullPath = `${this.path}/${entry.path}`;
     const promise = (async () => {
       this._durationLoading += 1;
+      let formatted = "";
       try {
-        const seconds = await invoke<number>("get_video_duration", { path: `${this.path}/${entry.path}` });
-        const formatted = formatDuration(seconds);
-        this._durationCache.set(entry.path, formatted);
-        this._durationVersion += 1;
-        return formatted;
+        formatted = formatDuration(await invoke<number>("get_video_duration", { path: fullPath }));
       } catch {
-        this._durationCache.set(entry.path, "");
-        this._durationVersion += 1;
-        return "";
+        // unknown length: renaming with $<length> skips the entry
       } finally {
         this._durationLoading = Math.max(0, this._durationLoading - 1);
-        this._durationRequests.delete(entry.path);
+        requests.delete(entry.path);
       }
+      cache.set(entry.path, formatted);
+      if (cache === this._durationCache) this._durationVersion += 1;
+      return formatted;
     })();
 
-    this._durationRequests.set(entry.path, promise);
+    requests.set(entry.path, promise);
     return promise;
   }
 
@@ -526,6 +527,7 @@ export class Organizer {
   private async _runScan(currentId: number) {
     this._state = "scanning";
     this._durationCache = new SvelteMap();
+    this._durationRequests = new SvelteMap();
 
     try {
       const info = await stat(this.path);

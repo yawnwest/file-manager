@@ -207,6 +207,32 @@ describe("Organizer", () => {
     });
   });
 
+  describe("video durations", () => {
+    it("does not reuse a length from the previous folder for a file with the same name", async () => {
+      organizer.renameConfig.matchPattern = "(?<stem>.+)\\.mp4";
+      organizer.renameConfig.renamePattern = "$<stem>_$<length>";
+      flushSync();
+      mockReadDir.mockResolvedValue([file("clip.mp4")]);
+      let finishOldProbe!: (seconds: number) => void;
+      mockInvoke.mockImplementation(async (cmd, args) => {
+        if (cmd !== "get_video_duration") return undefined;
+        const { path } = args as { path: string };
+        if (path === "/a/clip.mp4") return new Promise<number>((res) => (finishOldProbe = res));
+        if (path === "/b/clip.mp4") return 120;
+        throw new Error(`unexpected ${path}`);
+      });
+
+      await triggerScan("/a"); // ffprobe for /a/clip.mp4 is still running...
+      await triggerScan("/b"); // ...when the user switches folders
+      finishOldProbe(600);
+      await drainAsync(0);
+
+      expect(mockInvoke).toHaveBeenCalledWith("get_video_duration", { path: "/b/clip.mp4" });
+      expect(organizer.durationCache.get("clip.mp4")).toBe("00-02-00");
+      expect(organizer.previewName(organizer.entries[0])).toBe("clip_[[00-02-00]].mp4");
+    });
+  });
+
   describe("orphan filter", () => {
     it("lists nothing while no partner extension is entered", async () => {
       organizer.filters.orphanCheck = { partnerExtensions: [] };
