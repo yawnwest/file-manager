@@ -770,6 +770,7 @@ name = "file-manager"
 version = "0.7.0"
 dependencies = [
  "libc",
+ "plist",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -780,6 +781,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "tokio",
  "trash",
+ "xattr",
 ]
 
 [[package]]
