@@ -316,9 +316,9 @@ describe("Watcher", () => {
       );
     }
 
-    it("marks the processing entry as Cancelled", async () => {
+    it("cancels the running job by its id and shows the backend's Cancelled error", async () => {
       setupProcessing();
-      let rejectPV!: (e: Error) => void;
+      let rejectPV!: (e: string) => void;
       mockInvoke.mockImplementation((cmd: unknown) => {
         if (cmd === "process_video")
           return new Promise<null>((_, rej) => {
@@ -331,13 +331,34 @@ describe("Watcher", () => {
 
       const entry = watcher.log[0];
       expect(entry.status).toBe("processing");
+      const pvCall = mockInvoke.mock.calls.find(([cmd]) => cmd === "process_video")!;
+      const { jobId } = pvCall[1] as { jobId: number };
 
       await watcher.cancelCurrent();
-      rejectPV(new Error("ffmpeg killed"));
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_video", { jobId });
+      rejectPV("Cancelled");
       for (let i = 0; i < 20; i++) await tick();
 
       expect(entry.status).toBe("error");
       expect(entry.message).toBe("Cancelled");
+    });
+
+    it("uses a new job id for every run", async () => {
+      setupProcessing();
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "process_video" ? Promise.reject("boom") : Promise.resolve(undefined),
+      );
+      await setPath("/test");
+      const entry = watcher.log[0];
+      expect(entry.status).toBe("error");
+      await watcher.retry(entry);
+      for (let i = 0; i < 20; i++) await tick();
+
+      const jobIds = mockInvoke.mock.calls
+        .filter(([cmd]) => cmd === "process_video")
+        .map(([, args]) => (args as { jobId: number }).jobId);
+      expect(jobIds).toHaveLength(2);
+      expect(new Set(jobIds).size).toBe(2);
     });
 
     it("does nothing when nothing is processing", async () => {

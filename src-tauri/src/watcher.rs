@@ -1,12 +1,71 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tauri::State;
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 
-pub type ActivePids = Arc<Mutex<HashSet<u32>>>;
+const CANCELLED: &str = "Cancelled";
+
+/// Running and cancelled video jobs. A job id is chosen by the frontend for each `process_video` call.
+///
+/// Cancelling is remembered per job, so a cancel that arrives before ffmpeg is spawned (e.g. while
+/// ffprobe still runs) is not lost: the job then stops before spawning ffmpeg or deleting its input.
+#[derive(Default)]
+pub struct Jobs(Mutex<JobsInner>);
+
+#[derive(Default)]
+struct JobsInner {
+    running: HashMap<u64, u32>,
+    cancelled: HashSet<u64>,
+}
+
+impl Jobs {
+    fn lock(&self) -> std::sync::MutexGuard<'_, JobsInner> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cancel(&self, job: u64) {
+        let mut inner = self.lock();
+        inner.cancelled.insert(job);
+        if let Some(&pid) = inner.running.get(&job) {
+            kill_pid(pid);
+        }
+    }
+
+    fn is_cancelled(&self, job: u64) -> bool {
+        self.lock().cancelled.contains(&job)
+    }
+
+    /// Records the ffmpeg process of `job`. Returns false if the job was cancelled before, in which case
+    /// the caller must stop the process itself. Check and insert share one lock, so no cancel slips through.
+    fn register(&self, job: u64, pid: u32) -> bool {
+        let mut inner = self.lock();
+        if inner.cancelled.contains(&job) {
+            return false;
+        }
+        inner.running.insert(job, pid);
+        true
+    }
+
+    fn unregister(&self, job: u64) {
+        self.lock().running.remove(&job);
+    }
+
+    /// Forgets the job once `process_video` returns.
+    fn finish(&self, job: u64) {
+        let mut inner = self.lock();
+        inner.running.remove(&job);
+        inner.cancelled.remove(&job);
+    }
+
+    pub fn kill_all(&self) {
+        for &pid in self.lock().running.values() {
+            kill_pid(pid);
+        }
+    }
+}
 
 fn find_binary(name: &str, candidates: &[&str]) -> Command {
     for path in candidates {
@@ -125,32 +184,42 @@ fn operation_args(operation: &str, codec: &str) -> Result<Vec<&'static str>, Str
     Ok(args)
 }
 
-async fn run_ffmpeg(mut cmd: Command, tmp_output: &str, pids: &ActivePids) -> Result<(), String> {
+async fn run_ffmpeg(
+    mut cmd: Command,
+    tmp_output: &str,
+    jobs: &Jobs,
+    job: u64,
+) -> Result<(), String> {
     cmd.arg(tmp_output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start ffmpeg: {}", e))?;
 
     let pid = child
         .id()
         .ok_or_else(|| "Failed to get ffmpeg PID".to_string())?;
-    pids.lock().unwrap().insert(pid);
+    if !jobs.register(job, pid) {
+        let _ = child.kill().await;
+        let _ = tokio::fs::remove_file(tmp_output).await;
+        return Err(CANCELLED.to_string());
+    }
 
     let output = match timeout(Duration::from_secs(30 * 60), child.wait_with_output()).await {
-        Ok(result) => result.map_err(|e| format!("ffmpeg error: {}", e))?,
+        Ok(result) => {
+            jobs.unregister(job);
+            result.map_err(|e| format!("ffmpeg error: {}", e))?
+        }
         Err(_) => {
-            kill_all(pids);
-            pids.lock().unwrap().remove(&pid);
+            kill_pid(pid);
+            jobs.unregister(job);
             let _ = tokio::fs::remove_file(tmp_output).await;
             return Err("ffmpeg timed out after 30 minutes".to_string());
         }
     };
-
-    pids.lock().unwrap().remove(&pid);
 
     if !output.status.success() {
         let _ = tokio::fs::remove_file(tmp_output).await;
@@ -183,8 +252,8 @@ pub async fn check_ffmpeg() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn cancel_video(pids: State<'_, ActivePids>) -> Result<(), String> {
-    kill_all(&pids);
+pub async fn cancel_video(job_id: u64, jobs: State<'_, Jobs>) -> Result<(), String> {
+    jobs.cancel(job_id);
     Ok(())
 }
 
@@ -204,13 +273,6 @@ pub async fn get_video_duration(path: String) -> Result<f64, String> {
     stdout
         .parse::<f64>()
         .map_err(|e| format!("Could not parse duration from ffprobe output: {}", e))
-}
-
-pub fn kill_all(pids: &ActivePids) {
-    let pids = pids.lock().unwrap().clone();
-    for pid in pids {
-        kill_pid(pid);
-    }
 }
 
 #[cfg(unix)]
@@ -253,32 +315,56 @@ async fn unique_output_path(output_dir: &str, filename: &str) -> String {
 
 #[tauri::command]
 pub async fn process_video(
+    job_id: u64,
     input: String,
     operation: String,
     tmp_dir: String,
     output_dir: String,
-    pids: State<'_, ActivePids>,
+    jobs: State<'_, Jobs>,
 ) -> Result<Option<String>, String> {
-    let filename = Path::new(&input)
+    let result = process_video_job(job_id, &input, &operation, &tmp_dir, &output_dir, &jobs).await;
+    jobs.finish(job_id);
+    result
+}
+
+async fn process_video_job(
+    job_id: u64,
+    input: &str,
+    operation: &str,
+    tmp_dir: &str,
+    output_dir: &str,
+    jobs: &Jobs,
+) -> Result<Option<String>, String> {
+    if jobs.is_cancelled(job_id) {
+        return Err(CANCELLED.to_string());
+    }
+
+    let filename = Path::new(input)
         .file_name()
         .ok_or_else(|| "Invalid input path".to_string())?
         .to_string_lossy()
         .to_string();
 
     let tmp_output = format!("{}/{}_{}", tmp_dir, operation, filename);
-    let output_path = unique_output_path(&output_dir, &filename).await;
+    let output_path = unique_output_path(output_dir, &filename).await;
 
     let codec = if operation.starts_with("rotate_") {
-        detect_video_codec(&input).await.unwrap_or_default()
+        detect_video_codec(input).await.unwrap_or_default()
     } else {
         String::new()
     };
-    let args = operation_args(&operation, &codec)?;
+    let args = operation_args(operation, &codec)?;
 
     let mut cmd = ffmpeg_command();
-    cmd.arg("-y").arg("-i").arg(&input).args(args);
+    cmd.arg("-y").arg("-i").arg(input).args(args);
 
-    run_ffmpeg(cmd, &tmp_output, &pids).await?;
+    let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id).await;
+    // A cancel that came in while ffmpeg ran (or just as it finished) wins: keep the input untouched.
+    if jobs.is_cancelled(job_id) {
+        let _ = tokio::fs::remove_file(&tmp_output).await;
+        return Err(CANCELLED.to_string());
+    }
+    result?;
 
     tokio::fs::rename(&tmp_output, &output_path)
         .await
@@ -291,7 +377,7 @@ pub async fn process_video(
         return Err("Output file is empty after processing, input not deleted".to_string());
     }
 
-    if let Err(e) = tokio::fs::remove_file(&input).await {
+    if let Err(e) = tokio::fs::remove_file(input).await {
         return Ok(Some(format!("Input could not be deleted: {}", e)));
     }
 
@@ -301,6 +387,73 @@ pub async fn process_video(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jobs_refuse_to_register_a_cancelled_job() {
+        let jobs = Jobs::default();
+        jobs.cancel(1);
+        assert!(jobs.is_cancelled(1));
+        assert!(!jobs.register(1, u32::MAX));
+        assert!(jobs.lock().running.is_empty());
+    }
+
+    #[test]
+    fn jobs_cancel_only_the_named_job() {
+        let jobs = Jobs::default();
+        jobs.cancel(1);
+        assert!(!jobs.is_cancelled(2));
+        assert!(jobs.register(2, u32::MAX));
+    }
+
+    #[test]
+    fn jobs_finish_forgets_cancel_and_process() {
+        let jobs = Jobs::default();
+        assert!(jobs.register(3, u32::MAX));
+        jobs.lock().cancelled.insert(3);
+        jobs.finish(3);
+        assert!(!jobs.is_cancelled(3));
+        assert!(jobs.lock().running.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_the_registered_process() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+            let jobs = Jobs::default();
+            assert!(jobs.register(4, child.id().unwrap()));
+            jobs.cancel(4);
+            let status = timeout(Duration::from_secs(5), child.wait())
+                .await
+                .expect("process was not killed")
+                .unwrap();
+            assert!(!status.success());
+        });
+    }
+
+    #[test]
+    fn process_video_job_stops_before_work_when_cancelled() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let jobs = Jobs::default();
+        jobs.cancel(5);
+        // a non-existent input would otherwise fail differently (in ffprobe/ffmpeg)
+        let result = runtime.block_on(process_video_job(
+            5,
+            "/definitely/missing/clip.mp4",
+            "rotate_left",
+            "/definitely/missing/tmp",
+            "/definitely/missing/output",
+            &jobs,
+        ));
+        assert_eq!(result, Err(CANCELLED.to_string()));
+    }
 
     #[test]
     fn rotate_codec_args_maps_known_codecs() {

@@ -40,7 +40,7 @@ use tauri::menu::{AboutMetadataBuilder, Menu, PredefinedMenuItem};
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(watcher::ActivePids::default())
+        .manage(watcher::Jobs::default())
         .setup(setup)
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -59,7 +59,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                watcher::kill_all(&app.state::<watcher::ActivePids>());
+                app.state::<watcher::Jobs>().kill_all();
             }
         });
 }

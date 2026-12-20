@@ -64,7 +64,9 @@ export class Watcher {
   private _nextId = 0;
   private _running = false;
   private _currentEntry: LogEntry | null = null;
-  private _cancellingEntry: LogEntry | null = null;
+  /** Backend job id of the running `process_video` call; new for every run, so a retry is never cancelled early. */
+  private _currentJobId: number | null = null;
+  private _nextJobId = 0;
   private _queue: LogEntry[] = [];
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
@@ -301,11 +303,13 @@ export class Watcher {
     }
     this._running = true;
     this._currentEntry = entry;
+    this._currentJobId = this._nextJobId++;
     entry.status = "processing";
 
     try {
       const base = this._activePath;
       const warning = await invoke<string | null>("process_video", {
+        jobId: this._currentJobId,
         input: entry.filePath,
         operation: entry.operation,
         tmpDir: `${base}/tmp`,
@@ -315,24 +319,20 @@ export class Watcher {
       if (warning) entry.message = warning;
     } catch (e) {
       entry.status = "error";
-      entry.message = this._cancellingEntry === entry ? "Cancelled" : errMsg(e);
-      this._cancellingEntry = null;
+      entry.message = errMsg(e);
     } finally {
       this._processing.delete(entry.filePath);
       this._currentEntry = null;
+      this._currentJobId = null;
     }
 
     void this._runNext().catch(() => {});
   }
 
   async cancelCurrent() {
-    if (!this._running || !this._currentEntry) return;
-    this._cancellingEntry = this._currentEntry;
-    try {
-      await invoke("cancel_video");
-    } catch {
-      this._cancellingEntry = null;
-    }
+    if (!this._running || this._currentJobId === null) return;
+    // The backend remembers the cancel even before ffmpeg runs and then rejects process_video with "Cancelled"
+    await invoke("cancel_video", { jobId: this._currentJobId }).catch(() => {});
   }
 
   clearFinished() {
