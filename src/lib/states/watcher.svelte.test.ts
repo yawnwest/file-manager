@@ -388,9 +388,17 @@ describe("Watcher", () => {
 
     it("recreates working folders when one is removed from the base folder", async () => {
       await setPath("/videos");
+      mockExists.mockImplementation(async (p) => String(p) === "/videos");
+      await emit("/videos", "/private/videos/output");
+      expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/output");
+    });
+
+    it("never creates the watched folder itself, e.g. where a drive was ejected", async () => {
+      await setPath("/videos");
+      vi.mocked(mkdir).mockClear();
       mockExists.mockResolvedValue(false);
       await emit("/videos", "/private/videos/output");
-      expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/output", { recursive: true });
+      expect(vi.mocked(mkdir)).not.toHaveBeenCalled();
     });
     describe("operation folder replaced (a watch on a deleted folder sees nothing on Linux and Windows)", () => {
       const fixWatchers = () => watchers.filter((w) => w.paths.includes("/videos/fix"));
@@ -400,7 +408,7 @@ describe("Watcher", () => {
         mockExists.mockImplementation(async (p) => String(p) !== "/videos/fix");
         await emit("/videos", "/private/videos/fix"); // fix/ was deleted
 
-        expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/fix", { recursive: true });
+        expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/fix");
         expect(fixWatchers().map((w) => w.stopped)).toEqual([true, false]);
         mockExists.mockResolvedValue(true);
         await emit("/videos/fix", "/private/videos/fix/clip.mp4");
@@ -793,6 +801,72 @@ describe("Watcher", () => {
       await saving.apply();
       expect(store.saveFolder).toHaveBeenCalledWith("");
       saving.cleanup();
+    });
+  });
+
+  describe("folder not available", () => {
+    const RECHECK = 3000;
+
+    it("waits for a missing folder and starts watching once it appears", async () => {
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await setPath("/drive/videos");
+      expect(watcher.waitingForFolder).toBe(true);
+      expect(watcher.watching).toBe(false);
+
+      mockStat.mockResolvedValue(DIRECTORY);
+      await drainAsync(RECHECK);
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.watching).toBe(true);
+      expect(watcher.pathError).toBe("");
+    });
+
+    it("stops waiting when the field is cleared", async () => {
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await setPath("/drive/videos");
+      await setPath("");
+      expect(watcher.waitingForFolder).toBe(false);
+
+      mockStat.mockClear();
+      await drainAsync(RECHECK * 2);
+      expect(mockStat).not.toHaveBeenCalled();
+    });
+
+    it("does not wait for a path that is a file", async () => {
+      mockStat.mockResolvedValue(FILE);
+      await setPath();
+      expect(watcher.waitingForFolder).toBe(false);
+    });
+
+    it("waits again when the watched folder disappears, and resumes when it is back", async () => {
+      await setPath("/drive/videos");
+      expect(watcher.watching).toBe(true);
+
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await drainAsync(RECHECK);
+      expect(watcher.watching).toBe(false);
+      expect(watcher.waitingForFolder).toBe(true);
+      expect(watcher.pathError).toBe("Folder not available");
+
+      mockExists.mockResolvedValue(true);
+      mockStat.mockResolvedValue(DIRECTORY);
+      await drainAsync(RECHECK);
+      expect(watcher.watching).toBe(true);
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.pathError).toBe("");
+    });
+
+    it("keeps finished entries but drops pending ones when the folder disappears", async () => {
+      await setPath("/drive/videos");
+      watcher.log = [
+        { id: 1, filename: "a.mp4", filePath: "/drive/videos/fix/a.mp4", operation: "fix", status: "done" },
+        { id: 2, filename: "b.mp4", filePath: "/drive/videos/fix/b.mp4", operation: "fix", status: "error" },
+        { id: 3, filename: "c.mp4", filePath: "/drive/videos/fix/c.mp4", operation: "fix", status: "queued" },
+      ];
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await drainAsync(RECHECK);
+      expect(watcher.log.map((e) => e.id)).toEqual([1, 2]);
     });
   });
 });

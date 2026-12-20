@@ -137,8 +137,13 @@
       >
         <Icon name="reveal" />
       </button>
-      <span class={["status-badge", { active: watcher.watching }]}>
-        {watcher.watching ? "● Watching" : "○ Stopped"}
+      <span
+        class={["status-badge", { active: watcher.watching, waiting: watcher.waitingForFolder }]}
+        title={watcher.waitingForFolder
+          ? "Watching starts as soon as the folder is there, e.g. when the drive is connected"
+          : undefined}
+      >
+        {watcher.watching ? "● Watching" : watcher.waitingForFolder ? "◌ Waiting for folder" : "○ Stopped"}
       </span>
     </div>
     <p class="error path-error" aria-live="polite">{watcher.pathError}</p>
@@ -277,6 +282,10 @@
 
   .status-badge.active {
     color: var(--color-success);
+  }
+
+  .status-badge.waiting {
+    color: var(--color-warning);
   }
 
   .folders-info {

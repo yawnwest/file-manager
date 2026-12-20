@@ -24,6 +24,8 @@ const TMP_DIR = ".fm-tmp";
 /** Warning of `process_video` (watcher.rs) when the input was replaced or changed during processing */
 const INPUT_CHANGED = "Input changed during processing, not deleted";
 const WORK_FOLDERS: string[] = [...SUBFOLDERS, "output", TMP_DIR];
+/** How often a missing folder is looked for, and a watched one checked to be still there */
+const RECHECK_MS = 3000;
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, "/");
@@ -60,6 +62,9 @@ export class Watcher {
   ffmpegError = $state("");
   private _watching = $state(false);
   readonly watching = $derived(this._watching);
+  private _waitingForFolder = $state(false);
+  /** The folder is missing (e.g. a drive that is not connected); watching starts once it is there */
+  readonly waitingForFolder = $derived(this._waitingForFolder);
 
   log: LogEntry[] = $state([]);
 
@@ -127,6 +132,7 @@ export class Watcher {
     this._processing.clear();
     this._waiting.clear();
     this.ffmpegError = "";
+    this._waitingForFolder = false;
 
     const path = this.dir;
     if (!path) {
@@ -134,7 +140,14 @@ export class Watcher {
       this._saveFolder("");
       return;
     }
+    await this._connect(path, gen);
+  }
 
+  /**
+   * Starts watching `path` when it is a folder. While it is missing (e.g. on a drive that is not connected), it
+   * is looked for again every few seconds; once watching, it is checked that the folder is still there.
+   */
+  private async _connect(path: string, gen: number) {
     try {
       const info = await stat(path);
       if (gen !== this._generation) return;
@@ -142,13 +155,60 @@ export class Watcher {
         this._pathError = "Path is not a directory";
         return;
       }
-      this._pathError = "";
-      await this._startWatching(path, gen);
-      if (gen === this._generation && this._watching) this._saveFolder(path);
     } catch (e) {
       if (gen !== this._generation) return;
       this._pathError = errMsg(e);
+      this._waitingForFolder = true;
+      this._recheck(path, gen);
+      return;
     }
+    this._pathError = "";
+    this._waitingForFolder = false;
+    try {
+      await this._startWatching(path, gen);
+    } catch (e) {
+      if (gen !== this._generation) return;
+      this._pathError = errMsg(e);
+      return;
+    }
+    if (gen !== this._generation || !this._watching) return;
+    this._saveFolder(path);
+    this._recheck(path, gen);
+  }
+
+  /** Waiting: looks for the folder again. Watching: checks that it is still there (a drive can be ejected). */
+  private _recheck(path: string, gen: number) {
+    setTimeout(() => {
+      if (gen !== this._generation) return;
+      if (!this._watching) {
+        void this._connect(path, gen).catch(() => {});
+        return;
+      }
+      void exists(this._activePath)
+        .catch(() => false)
+        .then((present) => {
+          if (gen !== this._generation) return;
+          if (present) this._recheck(path, gen);
+          else this._folderLost(path);
+        });
+    }, RECHECK_MS);
+  }
+
+  /**
+   * The watched folder is gone. Stops watching and processing, and waits for the folder to come back; the
+   * videos still in its operation folders are then found again, so only finished entries stay in the log.
+   */
+  private _folderLost(path: string) {
+    const gen = ++this._generation;
+    void this.cancelCurrent();
+    this._stopWatching();
+    this.log = this.log.filter((e) => e.status === "done" || e.status === "error");
+    this._queue = [];
+    this._processing.clear();
+    this._waiting.clear();
+    this._pathError = "Folder not available";
+    this._waitingForFolder = true;
+    this._recheck(path, gen);
   }
 
   /** Empties the app's own working folder; never touches folders the app did not create. */
@@ -242,11 +302,12 @@ export class Watcher {
 
   private async _ensureSubfolders() {
     const base = this._activePath;
-    if (!base) return;
+    // never create the watched folder itself: where a drive was ejected, that would put a stray empty folder
+    if (!base || !(await exists(base))) return;
     for (const folder of WORK_FOLDERS) {
       const folderPath = `${base}/${folder}`;
       if (!(await exists(folderPath))) {
-        await mkdir(folderPath, { recursive: true });
+        await mkdir(folderPath);
       }
     }
   }
