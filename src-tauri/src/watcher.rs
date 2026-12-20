@@ -404,6 +404,9 @@ async fn process_video_job(
     } else {
         String::new()
     };
+    let input_id = input_id(input)
+        .await
+        .map_err(|e| format!("Cannot read input: {}", e))?;
     let mut cmd = ffmpeg_command();
     cmd.args(ffmpeg_args(input, operation, &codec)?);
 
@@ -426,11 +429,46 @@ async fn process_video_job(
         return Err("Output file is empty after processing, input not deleted".to_string());
     }
 
-    if let Err(e) = tokio::fs::remove_file(input).await {
-        return Ok(Some(format!("Input could not be deleted: {}", e)));
-    }
+    Ok(remove_input(input, &input_id).await)
+}
 
-    Ok(None)
+/// Matched by the frontend (watcher.svelte.ts), which queues the kept file again
+const INPUT_CHANGED: &str = "Input changed during processing, not deleted";
+
+/// What identifies the input file that ffmpeg read, to notice it being replaced or changed meanwhile.
+#[derive(Debug, PartialEq)]
+struct InputId {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+async fn input_id(path: &str) -> std::io::Result<InputId> {
+    let meta = tokio::fs::metadata(path).await?;
+    Ok(InputId {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        dev_ino: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        },
+    })
+}
+
+/// Deletes the processed input, unless it is no longer the file ffmpeg read (replaced or still being written):
+/// that one was never processed. Returns a warning for the log when the input is kept.
+async fn remove_input(input: &str, before: &InputId) -> Option<String> {
+    match input_id(input).await {
+        Ok(now) if now == *before => {}
+        Ok(_) => return Some(INPUT_CHANGED.to_string()),
+        Err(e) => return Some(format!("Input could not be deleted: {}", e)),
+    }
+    if let Err(e) = tokio::fs::remove_file(input).await {
+        return Some(format!("Input could not be deleted: {}", e));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -665,6 +703,45 @@ mod tests {
         ));
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn remove_input_keeps_a_file_that_was_replaced_or_changed_during_processing() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("fm-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("clip.mp4");
+        let input_str = input.to_str().unwrap();
+        runtime.block_on(async {
+            // replaced: the user copied a new clip.mp4 (same size) over it while ffmpeg ran
+            std::fs::write(&input, b"old clip").unwrap();
+            let before = input_id(input_str).await.unwrap();
+            let new = dir.join("new.mp4");
+            std::fs::write(&new, b"new clip").unwrap();
+            std::fs::rename(&new, &input).unwrap();
+            let warning = remove_input(input_str, &before).await;
+            assert_eq!(std::fs::read(&input).unwrap(), b"new clip");
+            assert!(warning.is_some_and(|w| w.contains("changed")));
+
+            // changed in place (same file, more data appended)
+            let before = input_id(input_str).await.unwrap();
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&input)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, b" more"))
+                .unwrap();
+            assert!(remove_input(input_str, &before).await.is_some());
+            assert!(input.exists());
+
+            // unchanged: deleted
+            let before = input_id(input_str).await.unwrap();
+            assert_eq!(remove_input(input_str, &before).await, None);
+            assert!(!input.exists());
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

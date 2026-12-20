@@ -19,6 +19,8 @@ export interface LogEntry {
 export const SUBFOLDERS: Operation[] = ["rotate_left", "rotate_right", "fix"];
 /** ffmpeg writes here first; named for the app so that clearing it never hits a user's own tmp folder */
 const TMP_DIR = ".fm-tmp";
+/** Warning of `process_video` (watcher.rs) when the input was replaced or changed during processing */
+const INPUT_CHANGED = "Input changed during processing, not deleted";
 const WORK_FOLDERS: string[] = [...SUBFOLDERS, "output", TMP_DIR];
 
 function normalizePath(p: string): string {
@@ -308,6 +310,8 @@ export class Watcher {
     this._currentJobId = this._nextJobId++;
     entry.status = "processing";
 
+    const gen = this._generation;
+    let requeue = false;
     try {
       const base = this._activePath;
       const warning = await invoke<string | null>("process_video", {
@@ -319,6 +323,7 @@ export class Watcher {
       });
       entry.status = "done";
       if (warning) entry.message = warning;
+      requeue = warning === INPUT_CHANGED;
     } catch (e) {
       entry.status = "error";
       entry.message = errMsg(e);
@@ -327,6 +332,8 @@ export class Watcher {
       this._currentEntry = null;
       this._currentJobId = null;
     }
+    // A new file took the input's place while it was processed; the backend kept it, so it still needs processing.
+    if (requeue) void this._onFileCreated(entry.filePath, entry.operation, gen).catch(() => {});
 
     void this._runNext().catch(() => {});
   }

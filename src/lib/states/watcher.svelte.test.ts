@@ -474,6 +474,25 @@ describe("Watcher", () => {
       expect(new Set(jobIds).size).toBe(2);
     });
 
+    it("queues a file again that was replaced while processing (the backend kept it)", async () => {
+      setupProcessing();
+      let runs = 0;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd !== "process_video") return Promise.resolve(undefined);
+        runs++;
+        return Promise.resolve(runs === 1 ? "Input changed during processing, not deleted" : null);
+      });
+      await setPath("/test");
+      await drainAsync();
+
+      expect(runs).toBe(2);
+      expect(watcher.log.map((e) => [e.filename, e.status])).toEqual([
+        ["clip.mp4", "done"],
+        ["clip.mp4", "done"],
+      ]);
+      expect(watcher.log[1].message).toBe("Input changed during processing, not deleted");
+    });
+
     it("does nothing when nothing is processing", async () => {
       await setPath("/test");
       const callsBefore = mockInvoke.mock.calls.length;
