@@ -47,7 +47,7 @@ describe("Watcher", () => {
     mockReadDir.mockResolvedValue([]);
     mockWatch.mockResolvedValue(vi.fn());
     mockInvoke.mockResolvedValue(undefined);
-    watcher = new Watcher();
+    watcher = new Watcher({ loadFolder: async () => "", saveFolder: async () => {} });
     await tick();
   });
 
@@ -730,6 +730,69 @@ describe("Watcher", () => {
       const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       expect(failed).toEqual([]);
       expect(moveCalls()).toEqual([]);
+    });
+  });
+
+  describe("saved folder", () => {
+    function fakeStore(saved = "") {
+      return { loadFolder: vi.fn(async () => saved), saveFolder: vi.fn(async () => {}) };
+    }
+
+    it("starts watching the saved folder on restore", async () => {
+      const store = fakeStore("/saved");
+      const restored = new Watcher(store);
+      await restored.restore();
+      await drainAsync();
+      expect(restored.path).toBe("/saved");
+      expect(restored.watching).toBe(true);
+      restored.cleanup();
+    });
+
+    it("does not replace a folder typed before the saved one was loaded", async () => {
+      const store = fakeStore("/saved");
+      const restored = new Watcher(store);
+      restored.path = "/typed";
+      await restored.restore();
+      expect(restored.path).toBe("/typed");
+      restored.cleanup();
+    });
+
+    it("does nothing on restore when no folder was saved", async () => {
+      const restored = new Watcher(fakeStore());
+      await restored.restore();
+      expect(restored.path).toBe("");
+      expect(restored.watching).toBe(false);
+      restored.cleanup();
+    });
+
+    it("saves a folder once watching it started", async () => {
+      const store = fakeStore();
+      const saving = new Watcher(store);
+      saving.path = "/videos/";
+      await saving.apply();
+      await drainAsync();
+      expect(store.saveFolder).toHaveBeenCalledWith("/videos");
+      saving.cleanup();
+    });
+
+    it("keeps the saved folder when the typed path is no folder", async () => {
+      const store = fakeStore();
+      const saving = new Watcher(store);
+      mockStat.mockRejectedValue(new Error("no such file"));
+      saving.path = "/typo";
+      await saving.apply();
+      await drainAsync();
+      expect(store.saveFolder).not.toHaveBeenCalled();
+      saving.cleanup();
+    });
+
+    it("forgets the folder when the field is cleared", async () => {
+      const store = fakeStore();
+      const saving = new Watcher(store);
+      saving.path = "";
+      await saving.apply();
+      expect(store.saveFolder).toHaveBeenCalledWith("");
+      saving.cleanup();
     });
   });
 });

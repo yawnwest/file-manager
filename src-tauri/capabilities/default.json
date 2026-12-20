@@ -44,7 +44,11 @@
     },
     {
       "identifier": "fs:allow-write-text-file",
-      "allow": [{ "path": "$APPCONFIG/profiles/*" }]
+      "allow": [
+        { "path": "$APPCONFIG/profiles/*" },
+        { "path": "$APPCONFIG/watcher.json" },
+        { "path": "$APPCONFIG/watcher.json.tmp" }
+      ]
     }
   ]
 }

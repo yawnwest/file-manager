@@ -4,6 +4,7 @@ import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
+import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export type Operation = "rotate_left" | "rotate_right" | "fix";
@@ -87,7 +88,7 @@ export class Watcher {
     return this._pathError;
   }
 
-  constructor() {
+  constructor(private readonly _store: FolderStore = new WatcherSettingsStore()) {
     this.cleanup = () => {
       this._generation++;
       this._stopWatching();
@@ -101,6 +102,19 @@ export class Watcher {
    */
   async apply() {
     await this._applyPathChange().catch(() => {});
+  }
+
+  /** Starts watching the folder saved at the last run, unless a folder was typed in the meantime. */
+  async restore() {
+    const folder = await this._store.loadFolder();
+    if (!folder || this.path) return;
+    this.path = folder;
+    await this.apply();
+  }
+
+  /** Remembers the folder for the next run; the watcher works on without it if that fails. */
+  private _saveFolder(folder: string) {
+    this._store.saveFolder(folder).catch((e: unknown) => console.error("Could not save the watched folder:", e));
   }
 
   private async _applyPathChange() {
@@ -117,6 +131,7 @@ export class Watcher {
     const path = this.dir;
     if (!path) {
       this._pathError = "";
+      this._saveFolder("");
       return;
     }
 
@@ -129,6 +144,7 @@ export class Watcher {
       }
       this._pathError = "";
       await this._startWatching(path, gen);
+      if (gen === this._generation && this._watching) this._saveFolder(path);
     } catch (e) {
       if (gen !== this._generation) return;
       this._pathError = errMsg(e);

@@ -12,6 +12,7 @@
 
   const watcher = new Watcher();
   onDestroy(watcher.cleanup);
+  void watcher.restore();
 
   const OPERATION_LABELS: Record<string, string> = {
     rotate_left: "Rotate Left",
