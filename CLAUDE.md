@@ -39,7 +39,9 @@ Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
 - TypeScript strict, `checkJs` on. Prettier: print width 120, LF.
 - Rust: edition 2024, `rust-version` in `Cargo.toml` tracks the highest MSRV among dependencies. Clippy warnings are errors.
 - Commits follow Conventional Commits (enforced by commitlint): `feat:`, `fix:`, `build:`, `chore:`, `refactor:` ...
-- Pre-commit hook runs lint-staged, `pnpm check` when `src/` changes, and `cargo fmt` + clippy when `src-tauri/` changes.
+- Git hooks via Lefthook (`lefthook.yml`, installed by `pnpm install`): pre-commit runs Prettier + ESLint on staged files,
+  `pnpm check` when `src/` changes, `cargo fmt` + clippy when `src-tauri/` changes; commit-msg runs commitlint. Fixes are
+  re-staged only for files that were already staged (`stage_fixed`), never `git add` whole folders in hooks.
 - Record user-facing changes in `CHANGELOG.md` under `[Unreleased]`.
 
 ## Releases

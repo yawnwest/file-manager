@@ -8,6 +8,7 @@
 - Rust backend moved to edition 2024.
 - Migrated components to current Svelte 5 syntax (class objects/arrays, attachments, `$derived` declarations).
 - CI: actions pinned to commit SHAs, Node version pinned via `.node-version`, added `cargo audit`, unified Linux build packages between CI and release.
+- Git hooks: Lefthook replaces husky and lint-staged; the pre-commit hook no longer stages unrelated changes in `src-tauri/`.
 
 ## [0.7.0] - 2026-10-17
 
