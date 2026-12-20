@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   stat: vi.fn(),
   readDir: vi.fn(),
   exists: vi.fn(),
+  lstat: vi.fn(),
   mkdir: vi.fn(),
   remove: vi.fn(),
   watch: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, lstat, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import { Watcher } from "./watcher.svelte";
 import { VIDEO_EXTENSIONS } from "../constants";
@@ -23,6 +24,7 @@ import { VIDEO_EXTENSIONS } from "../constants";
 const mockStat = vi.mocked(stat);
 const mockReadDir = vi.mocked(readDir);
 const mockExists = vi.mocked(exists);
+const mockLstat = vi.mocked(lstat);
 const mockWatch = vi.mocked(watch);
 const mockInvoke = vi.mocked(invoke);
 
@@ -625,6 +627,109 @@ describe("Watcher", () => {
       const callsBefore = mockInvoke.mock.calls.length;
       await watcher.cancelCurrent();
       expect(mockInvoke.mock.calls.length).toBe(callsBefore);
+    });
+  });
+
+  describe("openFolder", () => {
+    it("opens the watched folder in the file browser", async () => {
+      await setPath("/test/");
+      await watcher.openFolder();
+      expect(mockInvoke).toHaveBeenCalledWith("open_folder", { path: "/test" });
+    });
+
+    it("opens a working folder in the file browser", async () => {
+      await setPath();
+      await watcher.openFolder("output");
+      expect(mockInvoke).toHaveBeenCalledWith("open_folder", { path: "/test/output" });
+    });
+
+    it("opens the applied folder, not the text being typed", async () => {
+      await setPath();
+      watcher.path = "/other";
+      await watcher.openFolder();
+      expect(mockInvoke).toHaveBeenCalledWith("open_folder", { path: "/test" });
+    });
+
+    it("does nothing while not watching", async () => {
+      await watcher.openFolder();
+      expect(mockInvoke).not.toHaveBeenCalledWith("open_folder", expect.anything());
+    });
+  });
+
+  describe("moveIntoFolder", () => {
+    /** Files at these paths exist; everything else is missing */
+    function existing(...paths: string[]) {
+      mockExists.mockImplementation(async (p) => paths.includes(String(p)) || !String(p).includes("."));
+      mockLstat.mockRejectedValue(new Error("not found"));
+    }
+
+    function moveCalls() {
+      return mockInvoke.mock.calls.filter(([cmd]) => cmd === "move_file");
+    }
+
+    it("moves dropped videos into the operation folder", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.MOV"], "rotate_left");
+      expect(failed).toEqual([]);
+      expect(moveCalls()).toEqual([
+        ["move_file", { from: "/drop/a.mp4", to: "/test/rotate_left/a.mp4" }],
+        ["move_file", { from: "/drop/b.MOV", to: "/test/rotate_left/b.MOV" }],
+      ]);
+    });
+
+    it("takes the file name from a Windows path", async () => {
+      await setPath("C:/videos");
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      await watcher.moveIntoFolder(["D:\\drop\\clip.mp4"], "fix");
+      expect(moveCalls()).toEqual([["move_file", { from: "D:\\drop\\clip.mp4", to: "C:/videos/fix/clip.mp4" }]]);
+    });
+
+    it("skips files that are no videos", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      const failed = await watcher.moveIntoFolder(["/drop/notes.txt"], "fix");
+      expect(failed).toEqual([{ path: "/drop/notes.txt", message: "Not a video" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("skips folders", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(DIRECTORY);
+      const failed = await watcher.moveIntoFolder(["/drop/folder.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/folder.mp4", message: "Not a file" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("never overwrites a file in the operation folder", async () => {
+      await setPath();
+      existing("/test/fix/a.mp4");
+      mockStat.mockResolvedValue(FILE);
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "Already exists in fix/" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("reports a failed move and goes on with the next file", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd, args) => {
+        if (cmd === "move_file" && (args as { from: string }).from === "/drop/a.mp4") throw "disk full";
+      });
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "disk full" }]);
+      expect(moveCalls()).toHaveLength(2);
+    });
+
+    it("does nothing while not watching", async () => {
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([]);
+      expect(moveCalls()).toEqual([]);
     });
   });
 });

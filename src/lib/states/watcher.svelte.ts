@@ -3,6 +3,7 @@ import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
+import { pathExists } from "../utils/fs";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export type Operation = "rotate_left" | "rotate_right" | "fix";
@@ -381,6 +382,41 @@ export class Watcher {
     if (requeue) void this._onFileCreated(entry.filePath, entry.operation, gen).catch(() => {});
 
     void this._runNext().catch(() => {});
+  }
+
+  /**
+   * Shows the watched folder, or one of its working folders, in Finder, Explorer or the file manager. Uses the
+   * applied folder, not the text being typed; does nothing while not watching.
+   */
+  async openFolder(subfolder?: Operation | "output") {
+    const base = this._activePath;
+    if (!base) return;
+    await invoke("open_folder", { path: subfolder ? `${base}/${subfolder}` : base });
+  }
+
+  /**
+   * Moves dropped videos into an operation folder, where the watcher picks them up. Never overwrites a file
+   * there; skips anything that is not a video file. Does nothing while not watching.
+   * @returns the files that were not moved, with the reason
+   */
+  async moveIntoFolder(paths: string[], operation: Operation): Promise<{ path: string; message: string }[]> {
+    const base = this._activePath;
+    if (!base) return [];
+    const failed: { path: string; message: string }[] = [];
+    for (const path of paths) {
+      const name = normalizePath(path).split("/").pop() ?? "";
+      const target = `${base}/${operation}/${name}`;
+      try {
+        if (!isVideoPath(name)) throw new Error("Not a video");
+        if (!(await stat(path)).isFile) throw new Error("Not a file");
+        if (await pathExists(target)) throw new Error(`Already exists in ${operation}/`);
+        // the backend falls back to copy + delete when the target is on another volume
+        await invoke("move_file", { from: path, to: target });
+      } catch (e) {
+        failed.push({ path, message: errMsg(e) });
+      }
+    }
+    return failed;
   }
 
   async cancelCurrent() {

@@ -5,6 +5,7 @@
 ### Added
 
 - Organizer: profiles. Save the current settings under a name and load them again from the Profile menu below the folder field. When saving you choose which parts go into the profile (Filters incl. Recursive, Action, and the Move target or Rename patterns when that action is chosen); loading a profile sets only those parts and never the folder. A ● turns yellow when the settings differ from the loaded profile; Revert sets them back. Profiles are stored as one JSON file each in the app's config folder (`~/Library/Application Support/eu.manwol.file-manager/profiles` on macOS, `%APPDATA%\eu.manwol.file-manager\profiles` on Windows, `~/.config/eu.manwol.file-manager/profiles` on Linux). File → Open Profiles Folder shows that folder in Finder, Explorer or the file manager.
+- Watcher: the new button next to the folder field shows the watched folder in Finder, Explorer or the file manager; clicking `rotate_left/`, `rotate_right/`, `fix/` or `output/` shows that subfolder. Videos dragged from Finder or Explorer onto `rotate_left/`, `rotate_right/` or `fix/` are moved into that folder and processed; a file of the same name there is never overwritten.
 
 ### Changed
 

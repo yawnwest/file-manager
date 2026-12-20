@@ -1,5 +1,6 @@
 include!(concat!(env!("OUT_DIR"), "/dep_licenses.rs"));
 
+mod file_browser;
 mod file_move;
 mod profiles_folder;
 mod trash_paths;
@@ -83,6 +84,7 @@ pub fn run() {
             watcher::process_video,
             watcher::cancel_video,
             watcher::get_video_duration,
+            file_browser::open_folder,
             write_tagged_files,
             move_file,
             move_to_trash
