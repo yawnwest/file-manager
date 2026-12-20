@@ -1,0 +1,39 @@
+# Git hooks (https://lefthook.dev). Installed by `pnpm install` via the "prepare" script.
+# stage_fixed re-stages only files that were already staged, unstaged changes stay out of the commit.
+glob_matcher: doublestar
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: frontend
+      group:
+        piped: true
+        jobs:
+          - name: prettier
+            glob: "**/*.{ts,svelte,js,mjs,json,md,yml,yaml,html,css}"
+            run: pnpm prettier --write --ignore-unknown {staged_files}
+            stage_fixed: true
+          - name: eslint
+            glob: "**/*.{ts,svelte,js,mjs}"
+            run: pnpm eslint --fix {staged_files}
+            stage_fixed: true
+          - name: svelte-check
+            glob: "src/**"
+            run: pnpm check
+
+    - name: rust
+      root: src-tauri/
+      glob: "src-tauri/**"
+      group:
+        piped: true
+        jobs:
+          - name: cargo fmt
+            run: cargo fmt
+            stage_fixed: true
+          - name: clippy
+            run: cargo clippy --locked --all-targets -- -D warnings
+
+commit-msg:
+  jobs:
+    - name: commitlint
+      run: pnpm commitlint --edit {1}
