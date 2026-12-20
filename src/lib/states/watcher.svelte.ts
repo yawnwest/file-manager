@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
-import type { UnwatchFn } from "@tauri-apps/plugin-fs";
+import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export type Operation = "rotate_left" | "rotate_right" | "fix";
 
@@ -36,6 +36,18 @@ function fileKey(operation: Operation, filename: string): string {
   return `${operation}/${filename}`;
 }
 
+/**
+ * Whether an event may mean that an entry was created, removed or renamed. Access and content or metadata
+ * changes (e.g. a folder's mtime when files inside change) cannot, and must not rescan an operation folder:
+ * that would queue the videos that failed again and again.
+ */
+function mayReplaceEntry(type: WatchEventKind): boolean {
+  if (typeof type === "string") return true;
+  if ("access" in type) return false;
+  if ("modify" in type) return type.modify.kind !== "data" && type.modify.kind !== "metadata";
+  return true;
+}
+
 export class Watcher {
   /** The folder field's text as typed (a bound input must get back exactly what it set) */
   path = $state("");
@@ -59,7 +71,8 @@ export class Watcher {
   /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
-  private _unwatchers: UnwatchFn[] = [];
+  private _unwatchBase: UnwatchFn | null = null;
+  private _unwatchOps = new SvelteMap<Operation, UnwatchFn>();
   /** The applied folder; `path` is only the input text until `apply()` takes it over. */
   private _activePath = "";
   private _generation = 0;
@@ -148,42 +161,60 @@ export class Watcher {
     if (gen !== this._generation) return;
 
     for (const op of SUBFOLDERS) {
-      const entries = await readDir(`${base}/${op}`);
+      await this._scanOperation(base, op, gen);
       if (gen !== this._generation) return;
-      for (const entry of entries) {
-        void this._onFileCreated(`${base}/${op}/${entry.name}`, op, gen).catch(() => {});
-      }
     }
 
-    // One watcher per operation folder: the operation comes from the folder being watched, not from the
-    // event path's parent name, so a video dropped into a base folder that is itself named "fix" is ignored.
     // Event paths are canonical (e.g. /private/tmp for /tmp), so they are never compared with `base`.
-    const unwatchers = await Promise.all([
-      watch(base, (event) => {
-        for (const rawPath of event.paths) {
-          void this._onBaseEvent(rawPath, gen).catch(() => {});
-        }
-      }),
-      ...SUBFOLDERS.map((op) =>
-        watch(`${base}/${op}`, (event) => {
-          for (const rawPath of event.paths) {
-            void this._onWatchEvent(rawPath, op, gen).catch(() => {});
-          }
-        }),
-      ),
-    ]);
-
+    const unwatchBase = await watch(base, (event) => {
+      if (!mayReplaceEntry(event.type)) return;
+      for (const rawPath of event.paths) {
+        void this._onBaseEvent(rawPath, gen).catch(() => {});
+      }
+    });
     if (gen !== this._generation) {
-      for (const unwatch of unwatchers) unwatch();
+      unwatchBase();
       return;
     }
-    this._unwatchers = unwatchers;
+    this._unwatchBase = unwatchBase;
+    await Promise.all(SUBFOLDERS.map((op) => this._watchOperation(base, op, gen)));
+    if (gen !== this._generation) return;
     this._watching = true;
   }
 
+  private async _scanOperation(base: string, op: Operation, gen: number) {
+    const entries = await readDir(`${base}/${op}`);
+    if (gen !== this._generation) return;
+    for (const entry of entries) {
+      void this._onFileCreated(`${base}/${op}/${entry.name}`, op, gen).catch(() => {});
+    }
+  }
+
+  /**
+   * One watcher per operation folder: the operation comes from the folder being watched, not from the event
+   * path's parent name, so a video dropped into a base folder that is itself named "fix" is ignored. Replaces
+   * the folder's previous watcher, which (on Linux and Windows) stays on a folder that was deleted or moved away.
+   */
+  private async _watchOperation(base: string, op: Operation, gen: number) {
+    const unwatch = await watch(`${base}/${op}`, (event) => {
+      for (const rawPath of event.paths) {
+        void this._onWatchEvent(rawPath, op, gen).catch(() => {});
+      }
+    });
+    if (gen !== this._generation) {
+      unwatch();
+      return;
+    }
+    // the old watcher stops only now, so no event falls between the two
+    this._unwatchOps.get(op)?.();
+    this._unwatchOps.set(op, unwatch);
+  }
+
   private _stopWatching() {
-    for (const unwatch of this._unwatchers) unwatch();
-    this._unwatchers = [];
+    this._unwatchBase?.();
+    this._unwatchBase = null;
+    for (const unwatch of this._unwatchOps.values()) unwatch();
+    this._unwatchOps.clear();
     this._watching = false;
     if (this._activePath) void this._clearTmp(this._activePath).catch(() => {});
     this._activePath = "";
@@ -200,13 +231,20 @@ export class Watcher {
     }
   }
 
-  /** Recreates the working folders when one of them is removed or renamed. */
+  /**
+   * Recreates the working folders when one of them is removed or renamed. An operation folder that was
+   * recreated, or replaced by one moved in, is watched again and scanned for the videos already in it.
+   */
   private async _onBaseEvent(rawPath: string, gen: number) {
     if (gen !== this._generation) return;
     const name = normalizePath(rawPath).split("/").pop() ?? "";
-    if (WORK_FOLDERS.includes(name)) {
-      await this._ensureSubfolders();
-    }
+    if (!WORK_FOLDERS.includes(name)) return;
+    await this._ensureSubfolders();
+    const op = SUBFOLDERS.find((o) => o === name);
+    const base = this._activePath;
+    if (!op || !base || gen !== this._generation) return;
+    await this._watchOperation(base, op, gen);
+    await this._scanOperation(base, op, gen);
   }
 
   private async _onWatchEvent(rawPath: string, operation: Operation, gen: number) {

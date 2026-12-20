@@ -296,13 +296,16 @@ describe("Watcher", () => {
   describe("watch events", () => {
     type WatchCallback = Parameters<typeof watch>[1];
     // Works whether the watcher calls watch() once with all paths or once per path
-    let watchers: { paths: string[]; cb: WatchCallback }[];
+    let watchers: { paths: string[]; cb: WatchCallback; stopped: boolean }[];
 
     beforeEach(() => {
       watchers = [];
       mockWatch.mockImplementation(async (paths, cb) => {
-        watchers.push({ paths: [paths].flat().map(String), cb });
-        return () => {};
+        const w = { paths: [paths].flat().map(String), cb, stopped: false };
+        watchers.push(w);
+        return () => {
+          w.stopped = true;
+        };
       });
       mockStat.mockImplementation((path: string | URL) =>
         Promise.resolve(path.toString().endsWith(".mp4") ? FILE : DIRECTORY),
@@ -313,10 +316,10 @@ describe("Watcher", () => {
     });
 
     /** Delivers an event for `filePath` to the watcher(s) registered for `watchedPath`. */
-    async function emit(watchedPath: string, filePath: string) {
-      const targets = watchers.filter((w) => w.paths.includes(watchedPath));
+    async function emit(watchedPath: string, filePath: string, type: unknown = "any") {
+      const targets = watchers.filter((w) => !w.stopped && w.paths.includes(watchedPath));
       expect(targets, `no watcher for ${watchedPath}`).not.toHaveLength(0);
-      for (const { cb } of targets) cb({ type: "any", paths: [filePath], attrs: {} } as never);
+      for (const { cb } of targets) cb({ type, paths: [filePath], attrs: {} } as never);
       await drainAsync();
     }
 
@@ -365,6 +368,48 @@ describe("Watcher", () => {
       mockExists.mockResolvedValue(false);
       await emit("/videos", "/private/videos/output");
       expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/output", { recursive: true });
+    });
+    describe("operation folder replaced (a watch on a deleted folder sees nothing on Linux and Windows)", () => {
+      const fixWatchers = () => watchers.filter((w) => w.paths.includes("/videos/fix"));
+
+      it("watches a recreated operation folder again", async () => {
+        await setPath("/videos");
+        mockExists.mockImplementation(async (p) => String(p) !== "/videos/fix");
+        await emit("/videos", "/private/videos/fix"); // fix/ was deleted
+
+        expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/fix", { recursive: true });
+        expect(fixWatchers().map((w) => w.stopped)).toEqual([true, false]);
+        mockExists.mockResolvedValue(true);
+        await emit("/videos/fix", "/private/videos/fix/clip.mp4");
+        expect(watcher.log).toHaveLength(1);
+      });
+
+      it("watches and scans an operation folder that was moved in with videos already inside", async () => {
+        await setPath("/videos");
+        mockReadDir.mockImplementation(async (p) => (String(p) === "/videos/fix" ? [fileEntry("clip.mp4")] : []));
+        await emit("/videos", "/private/videos/fix");
+
+        expect(fixWatchers().map((w) => w.stopped)).toEqual([true, false]);
+        expect(watcher.log.map((e) => e.filePath)).toEqual(["/videos/fix/clip.mp4"]);
+      });
+
+      it("does not watch again or rescan when only the folder's contents or metadata changed", async () => {
+        await setPath("/videos");
+        mockReadDir.mockImplementation(async (p) => (String(p) === "/videos/fix" ? [fileEntry("failed.mp4")] : []));
+        await emit("/videos", "/private/videos/fix", { modify: { kind: "metadata", mode: "write-time" } });
+        await emit("/videos", "/private/videos/fix", { modify: { kind: "data", mode: "any" } });
+        await emit("/videos", "/private/videos/fix", { access: { kind: "any" } });
+
+        expect(fixWatchers()).toHaveLength(1);
+        expect(watcher.log).toEqual([]);
+      });
+
+      it("leaves the watchers alone for events about other entries", async () => {
+        await setPath("/videos");
+        await emit("/videos", "/private/videos/notes.txt");
+        expect(watchers).toHaveLength(4);
+        expect(watchers.every((w) => !w.stopped)).toBe(true);
+      });
     });
   });
 

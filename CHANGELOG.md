@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Watcher (Linux, Windows): after an operation folder was deleted or moved away, the watcher recreated it but went on watching the old one, so videos dropped into the new folder were never processed. A recreated or replaced operation folder is now watched again, and videos already in it are queued.
 - Typing a path into the Organizer's or the Watcher's folder field was impossible: every `/` disappeared as soon as it was typed. The field now keeps the text as typed; trailing slashes are only ignored when the folder is used.
 - Move (macOS): files moved to another volume lost their Finder tags and other extended attributes and their creation date. These are now copied along with the file.
 - Watcher: a video that a downloader writes straight into an operation folder could be processed (and then deleted) before the download finished, if the downloader sets the final file size first (preallocation, e.g. aria2 or torrent clients). The watcher now also waits until the modification time stops changing.
