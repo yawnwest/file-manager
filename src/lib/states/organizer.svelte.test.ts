@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   stat: vi.fn(),
   readDir: vi.fn(),
   exists: vi.fn(),
+  lstat: vi.fn(),
   rename: vi.fn(),
 }));
 
@@ -19,7 +20,7 @@ vi.mock("./organizer-filters", async (importOriginal) => {
 });
 
 import { invoke } from "@tauri-apps/api/core";
-import { exists, readDir, rename, stat } from "@tauri-apps/plugin-fs";
+import { exists, lstat, readDir, rename, stat } from "@tauri-apps/plugin-fs";
 import { isEntryEmpty } from "./organizer-filters";
 import { Organizer } from "./organizer.svelte";
 
@@ -50,6 +51,7 @@ describe("Organizer", () => {
     mockStat.mockResolvedValue(DIRECTORY);
     mockReadDir.mockResolvedValue([]);
     mockIsEntryEmpty.mockResolvedValue(false);
+    vi.mocked(lstat).mockRejectedValue(new Error("No such file or directory"));
     organizer = new Organizer();
     await tick();
   });
@@ -255,6 +257,60 @@ describe("Organizer", () => {
       await triggerScan();
 
       expect(organizer.entries).toEqual([{ path: "dangling.jpg", isFile: true, ignored: false }]);
+    });
+
+    describe("dangling symlink (exists() follows the link and reports false)", () => {
+      beforeEach(async () => {
+        mockReadDir.mockResolvedValue([symlink("dangling.jpg")]);
+        mockExists.mockResolvedValue(false);
+        vi.mocked(lstat).mockImplementation(async (p) => {
+          if (String(p) === "/test/dangling.jpg") return { isSymlink: true } as Awaited<ReturnType<typeof lstat>>;
+          throw new Error("No such file or directory");
+        });
+        mockInvoke.mockResolvedValue(undefined);
+        await triggerScan();
+      });
+
+      it("is deleted", async () => {
+        await organizer.deleteAll();
+        expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/dangling.jpg"] });
+      });
+
+      it("is renamed", async () => {
+        organizer.renameConfig.matchPattern = ".*";
+        organizer.renameConfig.renamePattern = "$<filename>_x";
+        flushSync();
+        vi.mocked(rename).mockResolvedValue(undefined);
+        await organizer.renameAll();
+        expect(vi.mocked(rename)).toHaveBeenCalledWith("/test/dangling.jpg", "/test/dangling_x.jpg");
+      });
+
+      it("is moved", async () => {
+        organizer.moveConfig.targetPath = "/target";
+        await tick();
+        await drainAsync();
+        await organizer.moveAll();
+        expect(mockInvoke).toHaveBeenCalledWith("move_file", {
+          from: "/test/dangling.jpg",
+          to: "/target/dangling.jpg",
+        });
+      });
+
+      it("is never replaced as the target of a rename", async () => {
+        mockReadDir.mockResolvedValue([file("a.jpg"), symlink("dangling.jpg")]);
+        await triggerScan(""); // a scan of the same path again would not start
+        await triggerScan();
+        expect(organizer.entries.map((e) => e.path)).toEqual(["a.jpg", "dangling.jpg"]);
+        organizer.renameConfig.matchPattern = "^a";
+        organizer.renameConfig.renamePattern = "dangling";
+        flushSync();
+        mockExists.mockImplementation(async (p) => String(p) === "/test/a.jpg");
+
+        await organizer.renameAll();
+
+        expect(vi.mocked(rename)).not.toHaveBeenCalled();
+        expect(organizer.entries.find((e) => e.path === "a.jpg")!.status).toMatchObject({ ok: false });
+      });
     });
 
     it("treats a symlink to a folder as a folder without scanning into it", async () => {

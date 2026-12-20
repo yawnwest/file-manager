@@ -1,6 +1,7 @@
 import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
-import { exists, readDir, rename, stat } from "@tauri-apps/plugin-fs";
+import { pathExists } from "../utils/fs";
+import { readDir, rename, stat } from "@tauri-apps/plugin-fs";
 import type { DirEntry } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
@@ -267,7 +268,7 @@ export class Organizer {
         if (entry.ignored) continue;
         const fullPath = `${this.dir}/${entry.path}`;
         try {
-          if (!(await exists(fullPath))) {
+          if (!(await pathExists(fullPath))) {
             entry.status = { ok: false, message: "Not found" };
             continue;
           }
@@ -311,7 +312,7 @@ export class Organizer {
         // whatever is gone from its place was trashed
         const message = errMsg(e);
         for (const entry of eligibleEntries) {
-          const stillThere = await exists(`${this.dir}/${entry.path}`).catch(() => true);
+          const stillThere = await pathExists(`${this.dir}/${entry.path}`).catch(() => true);
           entry.status = stillThere ? { ok: false, message } : { ok: true };
         }
       }
@@ -405,11 +406,11 @@ export class Organizer {
         if (entry.status) continue;
         const oldFullPath = `${this.dir}/${entry.path}`;
         try {
-          if (!(await exists(oldFullPath))) {
+          if (!(await pathExists(oldFullPath))) {
             entry.status = { ok: false, message: "Not found" };
             continue;
           }
-          if (await exists(newFullPath)) {
+          if (await pathExists(newFullPath)) {
             entry.status = { ok: false, message: "Already exists" };
             continue;
           }
@@ -436,7 +437,7 @@ export class Organizer {
     for (const [entry] of pending) {
       const oldFullPath = `${this.dir}/${entry.path}`;
       try {
-        if (!(await exists(oldFullPath))) {
+        if (!(await pathExists(oldFullPath))) {
           entry.status = { ok: false, message: "Not found" };
           continue;
         }
@@ -458,7 +459,7 @@ export class Organizer {
       if (currentPath === undefined) continue;
       const oldFullPath = `${this.dir}/${entry.path}`;
       try {
-        if (await exists(newFullPath)) {
+        if (await pathExists(newFullPath)) {
           entry.status = { ok: false, message: "Already exists" };
         } else {
           await rename(currentPath, newFullPath);
@@ -505,7 +506,7 @@ export class Organizer {
   private async _restoreParked(entry: Entry, tempPath: string, oldFullPath: string) {
     const reason = entry.status && !entry.status.ok ? entry.status.message : "Rename failed";
     try {
-      if (!(await exists(oldFullPath))) {
+      if (!(await pathExists(oldFullPath))) {
         await rename(tempPath, oldFullPath);
         return;
       }
