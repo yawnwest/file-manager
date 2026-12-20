@@ -5,7 +5,7 @@
 ### Added
 
 - Organizer: profiles. Save the current settings under a name and load them again from the Profile menu below the folder field. When saving you choose which parts go into the profile (Filters incl. Recursive, Action, and the Move target or Rename patterns when that action is chosen); loading a profile sets only those parts and never the folder. A ● turns yellow when the settings differ from the loaded profile; Revert sets them back. Profiles are stored as one JSON file each in the app's config folder (`~/Library/Application Support/eu.manwol.file-manager/profiles` on macOS, `%APPDATA%\eu.manwol.file-manager\profiles` on Windows, `~/.config/eu.manwol.file-manager/profiles` on Linux). File → Open Profiles Folder shows that folder in Finder, Explorer or the file manager.
-- Watcher: the new button next to the folder field shows the watched folder in Finder, Explorer or the file manager; clicking `rotate_left/`, `rotate_right/`, `fix/` or `output/` shows that subfolder. Videos dragged from Finder or Explorer onto `rotate_left/`, `rotate_right/` or `fix/` are moved into that folder and processed; a file of the same name there is never overwritten.
+- Watcher: the new button next to the folder field shows the watched folder in Finder, Explorer or the file manager; clicking `rotate_left/`, `rotate_right/`, `fix/` or `output/` shows that subfolder. Videos dragged from Finder or Explorer onto `rotate_left/`, `rotate_right/` or `fix/` are moved into that folder and processed; a file of the same name there is never overwritten. A video is processed only once it has been moved completely, and one that is still being moved cannot be dropped again.
 - Watcher: remembers the watched folder and starts watching it again when the app starts. A path that is not a folder is not remembered; clearing the field forgets the folder. If the folder is missing, e.g. on a drive that is not connected yet, the watcher shows "Waiting for folder" and starts as soon as it is there; a drive ejected while watching is picked up again the same way. The watched folder itself is never created, so no stray empty folder takes the place of a missing drive.
 
 ### Changed
@@ -25,6 +25,7 @@
 
 ### Fixed
 
+- Watcher: ignores the hidden `._` files macOS writes next to videos on USB sticks and other FAT/exFAT drives; they ended in `.mkv` etc. and were queued as videos.
 - Rename: renaming an entry to another entry's current name (swaps such as `x-y` ↔ `y-x`, or chains) overwrote and lost a file. Affected files are now parked under a temporary name first and moved back if their rename fails.
 - Rename: changing only the letter case (`photo.JPG` → `Photo.JPG`) failed with "Already exists" on macOS and Windows.
 - Rename: when a folder and entries inside it were renamed together, every entry inside it failed. Entries are now renamed from the deepest level up.

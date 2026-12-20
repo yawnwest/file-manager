@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
-import { isVideoPath, SYSTEM_FILES } from "../constants";
+import { isAppleDouble, isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
 import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
@@ -81,6 +81,8 @@ export class Watcher {
   /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
+  /** Dropped files being moved into an operation folder, as dropped */
+  private _moving = new SvelteSet<string>();
   private _unwatchBase: UnwatchFn | null = null;
   private _unwatchOps = new SvelteMap<Operation, UnwatchFn>();
   /** The applied folder; `path` is only the input text until `apply()` takes it over. */
@@ -377,7 +379,7 @@ export class Watcher {
     if (this._processing.has(key)) return;
     if (this._waiting.has(key)) return;
 
-    if (SYSTEM_FILES.has(filename)) return;
+    if (SYSTEM_FILES.has(filename) || isAppleDouble(filename)) return;
     if (!isVideoPath(filename)) return;
 
     try {
@@ -474,6 +476,10 @@ export class Watcher {
   /**
    * Moves dropped videos into an operation folder, where the watcher picks them up. Never overwrites a file
    * there; skips anything that is not a video file. Does nothing while not watching.
+   *
+   * Across drives a move is a copy, which can take minutes onto a slow USB stick. The copy goes to a hidden
+   * `.<name>.fm-part` the watcher ignores and is renamed once complete, so a half-copied video is never processed
+   * (a pause in writing would look like a finished file).
    * @returns the files that were not moved, with the reason
    */
   async moveIntoFolder(paths: string[], operation: Operation): Promise<{ path: string; message: string }[]> {
@@ -482,13 +488,27 @@ export class Watcher {
     const failed: { path: string; message: string }[] = [];
     for (const path of paths) {
       const name = normalizePath(path).split("/").pop() ?? "";
-      const target = `${base}/${operation}/${name}`;
+      const folder = `${base}/${operation}`;
+      const target = `${folder}/${name}`;
+      const partial = `${folder}/.${name}.fm-part`;
       try {
         if (!isVideoPath(name)) throw new Error("Not a video");
+        if (this._moving.has(path)) throw new Error("Is already being moved");
         if (!(await stat(path)).isFile) throw new Error("Not a file");
         if (await pathExists(target)) throw new Error(`Already exists in ${operation}/`);
-        // the backend falls back to copy + delete when the target is on another volume
-        await invoke("move_file", { from: path, to: target });
+        this._moving.add(path);
+        try {
+          // the backend falls back to copy + delete when the target is on another volume
+          await invoke("move_file", { from: path, to: partial });
+          if (await pathExists(target)) {
+            // a file of the same name turned up meanwhile: never overwrite it, put the video back instead
+            await invoke("move_file", { from: partial, to: path });
+            throw new Error(`Already exists in ${operation}/`);
+          }
+          await rename(partial, target);
+        } finally {
+          this._moving.delete(path);
+        }
       } catch (e) {
         failed.push({ path, message: errMsg(e) });
       }

@@ -8,6 +8,15 @@ export const SYSTEM_FILES = new Set([
   "desktop.ini", // Windows folder settings
 ]);
 
+/**
+ * Whether `name` is an AppleDouble file: on drives without Mac file system (FAT, exFAT, SMB shares) macOS keeps a
+ * file's extended attributes in a hidden `._<name>` next to it. It ends like the file, so `._clip.mkv` looks like a
+ * video but is none.
+ */
+export function isAppleDouble(name: string): boolean {
+  return name.startsWith("._");
+}
+
 export const VIDEO_EXTENSIONS = [
   "3gp",
   "avi",

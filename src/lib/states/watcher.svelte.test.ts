@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   lstat: vi.fn(),
   mkdir: vi.fn(),
   remove: vi.fn(),
+  rename: vi.fn(),
   watch: vi.fn(),
 }));
 
@@ -16,7 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-import { exists, lstat, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, lstat, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import { Watcher } from "./watcher.svelte";
 import { VIDEO_EXTENSIONS } from "../constants";
@@ -25,6 +26,7 @@ const mockStat = vi.mocked(stat);
 const mockReadDir = vi.mocked(readDir);
 const mockExists = vi.mocked(exists);
 const mockLstat = vi.mocked(lstat);
+const mockRename = vi.mocked(rename);
 const mockWatch = vi.mocked(watch);
 const mockInvoke = vi.mocked(invoke);
 
@@ -333,6 +335,14 @@ describe("Watcher", () => {
         "/videos/rotate_left",
         "/videos/rotate_right",
       ]);
+    });
+
+    it("ignores the AppleDouble files macOS writes next to videos on FAT and exFAT drives", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/videos/fix" ? [fileEntry("._a.mp4")] : []));
+      await setPath("/videos");
+      await emit("/videos/fix", "/videos/fix/._b.mp4");
+      expect(watcher.log).toEqual([]);
+      expect(mockInvoke).not.toHaveBeenCalledWith("process_video", expect.anything());
     });
 
     it("takes the operation from the watched folder, even for canonical event paths", async () => {
@@ -675,16 +685,78 @@ describe("Watcher", () => {
       return mockInvoke.mock.calls.filter(([cmd]) => cmd === "move_file");
     }
 
-    it("moves dropped videos into the operation folder", async () => {
+    it("moves dropped videos into the operation folder through a hidden partial file", async () => {
       await setPath();
       existing();
       mockStat.mockResolvedValue(FILE);
       const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.MOV"], "rotate_left");
       expect(failed).toEqual([]);
       expect(moveCalls()).toEqual([
-        ["move_file", { from: "/drop/a.mp4", to: "/test/rotate_left/a.mp4" }],
-        ["move_file", { from: "/drop/b.MOV", to: "/test/rotate_left/b.MOV" }],
+        ["move_file", { from: "/drop/a.mp4", to: "/test/rotate_left/.a.mp4.fm-part" }],
+        ["move_file", { from: "/drop/b.MOV", to: "/test/rotate_left/.b.MOV.fm-part" }],
       ]);
+      expect(mockRename.mock.calls).toEqual([
+        ["/test/rotate_left/.a.mp4.fm-part", "/test/rotate_left/a.mp4"],
+        ["/test/rotate_left/.b.MOV.fm-part", "/test/rotate_left/b.MOV"],
+      ]);
+    });
+
+    it("does not process a dropped video before it is moved completely", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      let finishCopy!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+      );
+      const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      // the watcher sees the partial file while it is copied
+      for (const call of mockWatch.mock.calls.filter(([p]) => p === "/test/fix")) {
+        call[1]({ type: "any", paths: ["/test/fix/.a.mp4.fm-part"], attrs: {} } as never);
+      }
+      await drainAsync();
+      expect(watcher.log).toEqual([]);
+      finishCopy();
+      await moving;
+      expect(mockRename).toHaveBeenCalledWith("/test/fix/.a.mp4.fm-part", "/test/fix/a.mp4");
+    });
+
+    it("refuses a file that is still being moved", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      let finishCopy!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+      );
+      const first = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      const second = await watcher.moveIntoFolder(["/drop/a.mp4"], "rotate_left");
+      expect(second).toEqual([{ path: "/drop/a.mp4", message: "Is already being moved" }]);
+      expect(moveCalls()).toHaveLength(1);
+      finishCopy();
+      expect(await first).toEqual([]);
+    });
+
+    it("puts the file back when one of the same name turned up while it was copied", async () => {
+      await setPath();
+      let copied = false;
+      mockExists.mockImplementation(
+        async (p) => (copied && String(p) === "/test/fix/a.mp4") || !String(p).includes("."),
+      );
+      mockLstat.mockRejectedValue(new Error("not found"));
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd: unknown) => {
+        if (cmd === "move_file") copied = true;
+      });
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "Already exists in fix/" }]);
+      expect(moveCalls()).toEqual([
+        ["move_file", { from: "/drop/a.mp4", to: "/test/fix/.a.mp4.fm-part" }],
+        ["move_file", { from: "/test/fix/.a.mp4.fm-part", to: "/drop/a.mp4" }],
+      ]);
+      expect(mockRename).not.toHaveBeenCalled();
     });
 
     it("takes the file name from a Windows path", async () => {
@@ -692,7 +764,10 @@ describe("Watcher", () => {
       existing();
       mockStat.mockResolvedValue(FILE);
       await watcher.moveIntoFolder(["D:\\drop\\clip.mp4"], "fix");
-      expect(moveCalls()).toEqual([["move_file", { from: "D:\\drop\\clip.mp4", to: "C:/videos/fix/clip.mp4" }]]);
+      expect(moveCalls()).toEqual([
+        ["move_file", { from: "D:\\drop\\clip.mp4", to: "C:/videos/fix/.clip.mp4.fm-part" }],
+      ]);
+      expect(mockRename).toHaveBeenCalledWith("C:/videos/fix/.clip.mp4.fm-part", "C:/videos/fix/clip.mp4");
     });
 
     it("skips files that are no videos", async () => {
