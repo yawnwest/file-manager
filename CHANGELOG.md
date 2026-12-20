@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Move (macOS): files moved to another volume lost their Finder tags and other extended attributes and their creation date. These are now copied along with the file.
 - Watcher: a video that a downloader writes straight into an operation folder could be processed (and then deleted) before the download finished, if the downloader sets the final file size first (preallocation, e.g. aria2 or torrent clients). The watcher now also waits until the modification time stops changing.
 - Only orphans: a file with `_o` and a digit in its name (e.g. `scan_o1.tif`) was looked up without the `o` and listed as an orphan although `scan_o1.jpg` was right next to it. The `_O` naming of camera sidecars now only applies to `.AAE` files.
 - Delete: with a recursive scan, a listed folder went to the Trash as a whole, taking along the files and folders inside it that an Exclude pattern hid from the list. Such folders are now kept ("Contains excluded entries") and their listed contents are trashed one by one.
