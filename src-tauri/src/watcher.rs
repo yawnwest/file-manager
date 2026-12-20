@@ -16,7 +16,11 @@ const CANCELLED: &str = "Cancelled";
 /// `process_video` or ffmpeg starts (e.g. while ffprobe still runs) is not lost: the job then stops before
 /// spawning ffmpeg or deleting its input. A cancel for a finished job is ignored.
 #[derive(Default)]
-pub struct Jobs(Mutex<JobsInner>);
+pub struct Jobs {
+    inner: Mutex<JobsInner>,
+    /// Where the running ffmpeg processes are recorded, see `ffmpeg_pids`; set once at startup
+    pid_records: std::sync::OnceLock<crate::ffmpeg_pids::PidRecords>,
+}
 
 #[derive(Default)]
 struct JobsInner {
@@ -29,7 +33,23 @@ struct JobsInner {
 
 impl Jobs {
     fn lock(&self) -> std::sync::MutexGuard<'_, JobsInner> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_pid_records(&self, records: crate::ffmpeg_pids::PidRecords) {
+        let _ = self.pid_records.set(records);
+    }
+
+    fn record_pid(&self, pid: u32) {
+        if let Some(records) = self.pid_records.get() {
+            records.record(pid);
+        }
+    }
+
+    fn forget_pid(&self, pid: Option<u32>) {
+        if let (Some(records), Some(pid)) = (self.pid_records.get(), pid) {
+            records.forget(pid);
+        }
     }
 
     /// A new job id, never handed out before while the app runs.
@@ -64,19 +84,24 @@ impl Jobs {
             return false;
         }
         inner.running.insert(job, pid);
+        drop(inner);
+        self.record_pid(pid);
         true
     }
 
     fn unregister(&self, job: u64) {
-        self.lock().running.remove(&job);
+        let pid = self.lock().running.remove(&job);
+        self.forget_pid(pid);
     }
 
     /// Forgets the job once `process_video` returns.
     fn finish(&self, job: u64) {
         let mut inner = self.lock();
         inner.active.remove(&job);
-        inner.running.remove(&job);
+        let pid = inner.running.remove(&job);
         inner.cancelled.remove(&job);
+        drop(inner);
+        self.forget_pid(pid);
     }
 
     /// Cancels every job handed out and not finished yet, killing the running ffmpeg processes.
@@ -415,14 +440,14 @@ pub async fn get_video_duration(path: String) -> Result<f64, String> {
 }
 
 #[cfg(unix)]
-fn kill_pid(pid: u32) {
+pub(crate) fn kill_pid(pid: u32) {
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGTERM);
     }
 }
 
 #[cfg(windows)]
-fn kill_pid(pid: u32) {
+pub(crate) fn kill_pid(pid: u32) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
@@ -664,6 +689,19 @@ mod tests {
         jobs.finish(3);
         assert!(!jobs.is_cancelled(3));
         assert!(jobs.lock().running.is_empty());
+    }
+
+    #[test]
+    fn jobs_record_a_running_ffmpeg_until_the_job_finishes() {
+        let dir = std::env::temp_dir().join(format!("fm-jobs-pids-{}", std::process::id()));
+        let jobs = Jobs::default();
+        jobs.set_pid_records(crate::ffmpeg_pids::PidRecords::new(dir.clone()));
+        let job = jobs.allocate();
+        assert!(jobs.register(job, 4343));
+        assert!(dir.join("4343").exists());
+        jobs.finish(job);
+        assert!(!dir.join("4343").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
