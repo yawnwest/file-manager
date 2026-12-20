@@ -42,6 +42,9 @@ Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
 - Git hooks via Lefthook (`lefthook.yml`, installed by `pnpm install`): pre-commit runs Prettier + ESLint on staged files,
   `pnpm check` when `src/` changes, `cargo fmt` + clippy when `src-tauri/` changes; commit-msg runs commitlint. Fixes are
   re-staged only for files that were already staged (`stage_fixed`), never `git add` whole folders in hooks.
+- **Bug fixes are test-first.** Write a test that reproduces the bug, run it and confirm it fails for the
+  reason of the bug (not because of a typo or a missing mock), and only then write the fix. The same test
+  must pass afterwards.
 - Record user-facing changes in `CHANGELOG.md` under `[Unreleased]`.
 
 ## Releases
