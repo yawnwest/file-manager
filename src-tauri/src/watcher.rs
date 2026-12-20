@@ -182,9 +182,21 @@ fn operation_args(operation: &str, codec: &str) -> Result<Vec<&'static str>, Str
             args.extend(["-filter:v:0", transpose]);
             args.extend(rotate_codec_args(codec));
         }
-        "fix" => args.extend(["-avoid_negative_ts", "make_zero", "-fflags", "+genpts"]),
+        "fix" => args.extend(["-avoid_negative_ts", "make_zero"]),
         _ => return Err(format!("Unknown operation: {}", operation)),
     }
+    Ok(args)
+}
+
+/// The full ffmpeg argument list for `input`, except the output path.
+fn ffmpeg_args<'a>(input: &'a str, operation: &str, codec: &str) -> Result<Vec<&'a str>, String> {
+    let mut args = vec!["-y"];
+    if operation == "fix" {
+        // input option: generate missing timestamps while reading (after -i it would have no effect)
+        args.extend(["-fflags", "+genpts"]);
+    }
+    args.extend(["-i", input]);
+    args.extend(operation_args(operation, codec)?);
     Ok(args)
 }
 
@@ -374,10 +386,8 @@ async fn process_video_job(
     } else {
         String::new()
     };
-    let args = operation_args(operation, &codec)?;
-
     let mut cmd = ffmpeg_command();
-    cmd.arg("-y").arg("-i").arg(input).args(args);
+    cmd.args(ffmpeg_args(input, operation, &codec)?);
 
     let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id).await;
     // A cancel that came in while ffmpeg ran (or just as it finished) wins: keep the input untouched.
@@ -554,11 +564,21 @@ mod tests {
     }
 
     #[test]
-    fn operation_args_fix_copies_and_regenerates_timestamps() {
+    fn operation_args_fix_copies_and_shifts_negative_timestamps() {
         assert_eq!(
             operation_args("fix", "").unwrap()[STREAM_MAPS.len() + 2..],
-            ["-avoid_negative_ts", "make_zero", "-fflags", "+genpts"]
+            ["-avoid_negative_ts", "make_zero"]
         );
+    }
+
+    #[test]
+    fn ffmpeg_args_only_fix_has_input_options() {
+        for operation in ["rotate_left", "rotate_right"] {
+            assert_eq!(
+                ffmpeg_args("in.mp4", operation, "h264").unwrap()[..3],
+                ["-y", "-i", "in.mp4"]
+            );
+        }
     }
 
     #[test]
@@ -583,6 +603,16 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["-filter:v:0", "transpose=1"])
         );
+    }
+
+    #[test]
+    fn ffmpeg_args_fix_regenerates_timestamps_while_reading() {
+        // genpts is a demuxer flag: after -i it would apply to the output and do nothing
+        let args = ffmpeg_args("/in/clip.ts", "fix", "").unwrap();
+        let input = args.iter().position(|a| *a == "-i").unwrap();
+        let genpts = args.windows(2).position(|w| w == ["-fflags", "+genpts"]);
+        assert!(genpts.is_some_and(|i| i < input), "{args:?}");
+        assert_eq!(args[input + 1], "/in/clip.ts");
     }
 
     #[test]
