@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Mutex;
 use tauri::State;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 
@@ -199,7 +200,8 @@ fn operation_args(operation: &str, codec: &str) -> Result<Vec<&'static str>, Str
 
 /// The full ffmpeg argument list for `input`, except the output path.
 fn ffmpeg_args<'a>(input: &'a str, operation: &str, codec: &str) -> Result<Vec<&'a str>, String> {
-    let mut args = vec!["-y"];
+    // progress reports on stdout let run_ffmpeg tell a slow job from a hung one
+    let mut args = vec!["-y", "-nostats", "-progress", "pipe:1"];
     if operation == "fix" {
         // input option: generate missing timestamps while reading (after -i it would have no effect)
         args.extend(["-fflags", "+genpts"]);
@@ -216,15 +218,28 @@ fn ffmpeg_args<'a>(input: &'a str, operation: &str, codec: &str) -> Result<Vec<&
     Ok(args)
 }
 
+fn describe(d: Duration) -> String {
+    match d.as_secs() {
+        s if s >= 60 => format!("{} minutes", s / 60),
+        s => format!("{} seconds", s.max(1)),
+    }
+}
+
+/// How long ffmpeg may go without reporting progress before it counts as hung. There is no limit on the total
+/// time: re-encoding a long 4K video can take hours.
+const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Runs ffmpeg (with `-progress pipe:1`, see `ffmpeg_args`) and stops it once it reports no progress for `stall`.
 async fn run_ffmpeg(
     mut cmd: Command,
     tmp_output: &str,
     jobs: &Jobs,
     job: u64,
+    stall: Duration,
 ) -> Result<(), String> {
     cmd.arg(tmp_output)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd
@@ -240,17 +255,45 @@ async fn run_ffmpeg(
         return Err(CANCELLED.to_string());
     }
 
-    let output = match timeout(Duration::from_secs(30 * 60), child.wait_with_output()).await {
-        Ok(result) => {
-            jobs.unregister(job);
-            result.map_err(|e| format!("ffmpeg error: {}", e))?
+    // stderr is read alongside, so a full pipe never blocks ffmpeg
+    let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf).await;
+        buf
+    });
+    let mut progress = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+    let status = loop {
+        match timeout(stall, progress.next_line()).await {
+            Ok(Ok(Some(_))) => continue,
+            // stdout closed: ffmpeg is exiting
+            Ok(_) => match timeout(stall, child.wait()).await {
+                Ok(status) => break status,
+                Err(_) => break Err(std::io::ErrorKind::TimedOut.into()),
+            },
+            Err(_) => break Err(std::io::ErrorKind::TimedOut.into()),
         }
-        Err(_) => {
+    };
+    let status = match status {
+        Ok(status) => status,
+        Err(e) => {
             kill_pid(pid);
+            let _ = child.wait().await;
             jobs.unregister(job);
+            stderr_task.abort();
             let _ = tokio::fs::remove_file(tmp_output).await;
-            return Err("ffmpeg timed out after 30 minutes".to_string());
+            return Err(if e.kind() == std::io::ErrorKind::TimedOut {
+                format!("ffmpeg stopped: no progress for {}", describe(stall))
+            } else {
+                format!("ffmpeg error: {}", e)
+            });
         }
+    };
+    jobs.unregister(job);
+    let output = std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr: stderr_task.await.unwrap_or_default(),
     };
 
     if !output.status.success() {
@@ -410,7 +453,7 @@ async fn process_video_job(
     let mut cmd = ffmpeg_command();
     cmd.args(ffmpeg_args(input, operation, &codec)?);
 
-    let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id).await;
+    let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id, STALL_TIMEOUT).await;
     // A cancel that came in while ffmpeg ran (or just as it finished) wins: keep the input untouched.
     if jobs.is_cancelled(job_id) {
         let _ = tokio::fs::remove_file(&tmp_output).await;
@@ -631,8 +674,8 @@ mod tests {
     fn ffmpeg_args_only_fix_has_input_options() {
         for operation in ["rotate_left", "rotate_right"] {
             assert_eq!(
-                ffmpeg_args("in.mp4", operation, "h264").unwrap()[..3],
-                ["-y", "-i", "in.mp4"]
+                ffmpeg_args("in.mp4", operation, "h264").unwrap()[..6],
+                ["-y", "-nostats", "-progress", "pipe:1", "-i", "in.mp4"]
             );
         }
     }
@@ -742,6 +785,51 @@ mod tests {
             assert!(!input.exists());
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `sh -c script` stands in for ffmpeg; run_ffmpeg appends the output path, which becomes `$0`.
+    fn fake_ffmpeg(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ffmpeg_lets_a_long_job_run_as_long_as_it_makes_progress() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // 2 s in total, but a progress report every 0.2 s: no stall
+        let script = "for i in 1 2 3 4 5 6 7 8 9 10; do echo progress=continue; sleep 0.2; done";
+        let result = runtime.block_on(run_ffmpeg(
+            fake_ffmpeg(script),
+            "/nonexistent/out.mp4",
+            &Jobs::default(),
+            1,
+            Duration::from_millis(800),
+        ));
+        assert_eq!(result, Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ffmpeg_stops_a_job_that_makes_no_progress() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let result = runtime.block_on(run_ffmpeg(
+            fake_ffmpeg("echo progress=continue; sleep 30"),
+            "/nonexistent/out.mp4",
+            &Jobs::default(),
+            2,
+            Duration::from_millis(500),
+        ));
+        assert!(result.is_err_and(|e| e.contains("no progress")));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
