@@ -207,6 +207,44 @@ describe("Organizer", () => {
     });
   });
 
+  describe("operations and scans", () => {
+    beforeEach(async () => {
+      mockExists.mockResolvedValue(true);
+      mockInvoke.mockResolvedValue(undefined);
+      mockReadDir.mockResolvedValue([file("a.txt"), file("b.txt")]);
+      await triggerScan();
+    });
+
+    it("does not delete while a rescan for changed filters is still pending", async () => {
+      organizer.filters.excludePatterns = ["a.txt"];
+      await tick(); // the rescan is scheduled, the list still shows a.txt
+
+      await organizer.deleteAll();
+
+      expect(mockInvoke).not.toHaveBeenCalledWith("move_to_trash", expect.anything());
+      expect(organizer.canExecute).toBe(false);
+      await drainAsync();
+      expect(organizer.canExecute).toBe(true);
+      expect(organizer.entries.map((e) => e.path)).toEqual(["b.txt"]);
+    });
+
+    it("does not let a scan take over while an operation runs", async () => {
+      let finishExists!: (v: boolean) => void;
+      mockExists.mockReturnValueOnce(new Promise((res) => (finishExists = res)));
+      const deleting = organizer.deleteAll();
+      await Promise.resolve();
+
+      organizer.reload();
+      await drainAsync(0);
+      expect(organizer.state).toBe("deleting");
+
+      finishExists(true);
+      await deleting;
+      expect(organizer.state).toBe("done");
+      expect(organizer.entries.map((e) => e.status?.ok)).toEqual([true, true]);
+    });
+  });
+
   describe("video durations", () => {
     it("does not reuse a length from the previous folder for a file with the same name", async () => {
       organizer.renameConfig.matchPattern = "(?<stem>.+)\\.mp4";

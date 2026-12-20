@@ -118,7 +118,7 @@
     bind:action
     {organizer}
     disabled={organizer.isExecuting}
-    disabledExecute={organizer.state !== "idle"}
+    disabledExecute={!organizer.canExecute}
     onDeleteAll={deleteAll}
     onMoveAll={moveAll}
     onRenameAll={renameAll}

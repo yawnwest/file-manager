@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Organizer: Delete all, Rename all and Move all could run on an outdated list when clicked right after a filter change, before the rescan had started, and a rescan during an operation took over its state. The buttons now stay disabled until the rescan has finished, and a rescan waits for a running operation.
 - Watcher: "fix" did not regenerate missing timestamps, because `-fflags +genpts` was passed as an output option, where it has no effect. It is now applied while reading the input.
 - Watcher: a processed video could replace a file that was put into `output/` under the same name while ffmpeg was running, because the free name was picked before processing. The name is now picked when the video is moved, and existing files are never replaced.
 - Watcher: typing a folder path started watching every intermediate path the typing paused on, creating the working folders there and permanently deleting the contents of any existing `tmp` folder. Watching now starts only on Enter, when leaving the field or from the Open dialog, and ffmpeg works in its own `.fm-tmp` folder; a `tmp` folder is never cleared anymore (one left over from earlier versions can be deleted by hand).

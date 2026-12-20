@@ -98,6 +98,8 @@ export class Organizer {
 
   // --- Internal timers & request tracking ---
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A rescan is scheduled (debounce) but has not started: the listed entries may be outdated. */
+  private _scanPending = $state(false);
   private moveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private requestId = 0;
 
@@ -207,6 +209,16 @@ export class Organizer {
     return this._state === "deleting" || this._state === "renaming" || this._state === "moving";
   }
 
+  /** Operations may only run on a settled list: no scan running or scheduled, no other operation. */
+  get canExecute() {
+    return this._state === "idle" && !this._scanPending;
+  }
+
+  /** Same as `canExecute`, but also after an operation finished ("done"). */
+  private get _settled() {
+    return (this._state === "idle" || this._state === "done") && !this._scanPending;
+  }
+
   // --- Constructor ---
 
   constructor() {
@@ -239,7 +251,7 @@ export class Organizer {
   }
 
   async deleteAll() {
-    if (this.isExecuting) return;
+    if (!this._settled) return;
     this._state = "deleting";
     try {
       const eligibleEntries: Entry[] = [];
@@ -294,7 +306,7 @@ export class Organizer {
   }
 
   async renameAll() {
-    if (this.isExecuting || this.durationLoading) return;
+    if (!this._settled || this.durationLoading) return;
     this._state = "renaming";
     try {
       const needsDuration = this.renameConfig.renamePattern.includes("$<length>");
@@ -345,7 +357,7 @@ export class Organizer {
   }
 
   async moveAll() {
-    if (this.isExecuting) return;
+    if (!this._settled) return;
     if (!this.moveTargetIsValid) return;
     this._state = "moving";
     try {
@@ -511,13 +523,18 @@ export class Organizer {
 
     if (!this.path) {
       this.requestId++;
+      this._scanPending = false;
       this._entries = [];
-      this._state = "idle";
+      if (!this.isExecuting) this._state = "idle";
       return;
     }
 
-    const currentId = ++this.requestId;
-    this.debounceTimer = setTimeout(() => void this._runScan(currentId), DEBOUNCE_MS);
+    this._scheduleScan(++this.requestId);
+  }
+
+  private _scheduleScan(requestId: number) {
+    this._scanPending = true;
+    this.debounceTimer = setTimeout(() => void this._runScan(requestId), DEBOUNCE_MS);
   }
 
   private async _preloadDurations() {
@@ -531,6 +548,14 @@ export class Organizer {
   }
 
   private async _runScan(currentId: number) {
+    this.debounceTimer = null;
+    if (currentId !== this.requestId) return;
+    // A scan replaces the entries and resets the state: wait until the running operation has finished
+    if (this.isExecuting) {
+      this._scheduleScan(currentId);
+      return;
+    }
+    this._scanPending = false;
     this._state = "scanning";
     this._durationCache = new SvelteMap();
     this._durationRequests = new SvelteMap();
