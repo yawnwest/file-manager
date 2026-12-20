@@ -1,6 +1,7 @@
 import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
 import { exists, readDir, rename, stat } from "@tauri-apps/plugin-fs";
+import type { DirEntry } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -479,6 +480,18 @@ export class Organizer {
     );
   }
 
+  /**
+   * readDir does not follow symlinks, so a link is neither file nor directory. A link to a folder counts as a
+   * folder (and is never scanned into); any other link, also a dangling one, counts as a file: deleting, moving
+   * and renaming act on the link itself.
+   */
+  private async _resolveSymlink(entry: DirEntry, dirPath: string): Promise<DirEntry> {
+    if (!entry.isSymlink) return entry;
+    const target = await stat(`${dirPath}/${entry.name}`).catch(() => null);
+    const isDirectory = target?.isDirectory ?? false;
+    return { ...entry, isFile: !isDirectory, isDirectory };
+  }
+
   /** Moves a file parked under a temporary name back to its original path after its rename failed. */
   private async _restoreParked(entry: Entry, tempPath: string, oldFullPath: string) {
     const reason = entry.status && !entry.status.ok ? entry.status.message : "Rename failed";
@@ -603,13 +616,14 @@ export class Organizer {
     if (requestId !== this.requestId) return false;
 
     const fullPath = relPath ? `${this.path}/${relPath}` : this.path;
-    let realEntries: Awaited<ReturnType<typeof readDir>>;
+    let realEntries: DirEntry[];
     try {
       realEntries = await readDir(fullPath);
     } catch (e) {
       if (!relPath) throw e;
       return false;
     }
+    realEntries = await Promise.all(realEntries.map((e) => this._resolveSymlink(e, fullPath)));
 
     let siblingMap: SvelteMap<string, SvelteSet<string>> | undefined;
     if (this.filters.orphanCheck) {

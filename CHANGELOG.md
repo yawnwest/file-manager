@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Organizer: symlinks to files were handled as folders: renaming dropped their extension, Move skipped them and the Exclude Files/Exclude Folders filters applied the wrong way round. Links to files (and dangling links) count as files now; links to folders still count as folders and are not scanned into.
 - Watcher: a video could be queued twice when the watched path contains a symlink (e.g. `/tmp` on macOS), once under the typed path and once under the real one; the second job then failed. Files are now recognized by operation folder and name.
 - Pasting a path removed every quote character, breaking names such as `Bob's Photos`, and replaced the whole field. Only quotes around the whole pasted path are removed now, and the text is inserted at the cursor like a normal paste.
 - Delete all: when moving to the Trash failed part way, every entry was reported as failed, including those already in the Trash. Each entry now shows whether it was actually moved. Moving to the Trash also no longer blocks the window while it runs.

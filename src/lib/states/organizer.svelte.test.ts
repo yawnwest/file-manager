@@ -207,6 +207,48 @@ describe("Organizer", () => {
     });
   });
 
+  describe("symlinks", () => {
+    function symlink(name: string): FakeDirEntry {
+      // readDir does not follow links: a symlink is neither file nor directory
+      return { name, isFile: false, isDirectory: false, isSymlink: true };
+    }
+
+    beforeEach(() => {
+      mockStat.mockImplementation(async (p) => {
+        if (String(p) === "/test/dangling.jpg") throw new Error("No such file or directory");
+        return String(p) === "/test/link.jpg" ? REGULAR_FILE : DIRECTORY;
+      });
+    });
+
+    it("treats a symlink to a file as a file", async () => {
+      organizer.renameConfig.matchPattern = ".*";
+      organizer.renameConfig.renamePattern = "$<filename>_x";
+      flushSync();
+      organizer.filters.excludeFolders = true;
+      mockReadDir.mockResolvedValue([symlink("link.jpg")]);
+      await triggerScan();
+
+      expect(organizer.entries).toEqual([{ path: "link.jpg", isFile: true, ignored: false }]);
+      expect(organizer.previewName(organizer.entries[0])).toBe("link_x.jpg");
+    });
+
+    it("treats a dangling symlink as a file", async () => {
+      mockReadDir.mockResolvedValue([symlink("dangling.jpg")]);
+      await triggerScan();
+
+      expect(organizer.entries).toEqual([{ path: "dangling.jpg", isFile: true, ignored: false }]);
+    });
+
+    it("treats a symlink to a folder as a folder without scanning into it", async () => {
+      organizer.scanConfig.recursive = true;
+      mockReadDir.mockResolvedValue([symlink("linked-dir")]);
+      await triggerScan();
+
+      expect(organizer.entries).toEqual([{ path: "linked-dir", isFile: false, ignored: false }]);
+      expect(mockReadDir).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("operations and scans", () => {
     beforeEach(async () => {
       mockExists.mockResolvedValue(true);
