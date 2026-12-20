@@ -79,6 +79,20 @@ impl Jobs {
         inner.cancelled.remove(&job);
     }
 
+    /// Cancels every job handed out and not finished yet, killing the running ffmpeg processes.
+    fn cancel_all(&self) {
+        let mut inner = self.lock();
+        let active: Vec<u64> = inner.active.iter().copied().collect();
+        inner.cancelled.extend(active);
+        for &pid in inner.running.values() {
+            kill_pid(pid);
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.lock().active.is_empty()
+    }
+
     pub fn kill_all(&self) {
         for &pid in self.lock().running.values() {
             kill_pid(pid);
@@ -347,6 +361,33 @@ pub async fn check_ffmpeg() -> Result<(), String> {
 #[tauri::command]
 pub async fn new_video_job(jobs: State<'_, Jobs>) -> Result<u64, String> {
     Ok(jobs.allocate())
+}
+
+/// Waits until no job is active any more; false if that takes longer than `limit`.
+async fn wait_until_idle(jobs: &Jobs, limit: Duration) -> bool {
+    timeout(limit, async {
+        while !jobs.is_idle() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// How long `cancel_all_videos` waits for the cancelled jobs to clean up.
+const CANCEL_ALL_LIMIT: Duration = Duration::from_secs(10);
+
+/// Cancels the jobs of a previous page (a reload, or a module swapped during development) and waits until they
+/// have cleaned up: a cancelled job deletes its temporary output, which must not hit the next job's file of the
+/// same name. The window has one watcher, so a job still running when a new one starts has nobody to report to.
+#[tauri::command]
+pub async fn cancel_all_videos(jobs: State<'_, Jobs>) -> Result<(), String> {
+    jobs.cancel_all();
+    if wait_until_idle(&jobs, CANCEL_ALL_LIMIT).await {
+        Ok(())
+    } else {
+        Err("Video jobs of the previous page did not stop".to_string())
+    }
 }
 
 #[tauri::command]
@@ -623,6 +664,47 @@ mod tests {
         jobs.finish(3);
         assert!(!jobs.is_cancelled(3));
         assert!(jobs.lock().running.is_empty());
+    }
+
+    #[test]
+    fn jobs_cancel_all_cancels_every_active_job() {
+        let jobs = Jobs::default();
+        let (one, two) = (jobs.allocate(), jobs.allocate());
+        jobs.cancel_all();
+        assert!(jobs.is_cancelled(one));
+        assert!(jobs.is_cancelled(two));
+        assert!(!jobs.register(two, u32::MAX));
+    }
+
+    #[test]
+    fn wait_until_idle_returns_once_the_cancelled_jobs_finished() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let jobs = std::sync::Arc::new(Jobs::default());
+        let job = jobs.allocate();
+        let finisher = {
+            let jobs = jobs.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                jobs.finish(job);
+            })
+        };
+        assert!(runtime.block_on(wait_until_idle(&jobs, Duration::from_secs(5))));
+        finisher.join().unwrap();
+        assert!(jobs.lock().active.is_empty());
+    }
+
+    #[test]
+    fn wait_until_idle_gives_up_after_the_limit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let jobs = Jobs::default();
+        jobs.allocate(); // never finishes
+        assert!(!runtime.block_on(wait_until_idle(&jobs, Duration::from_millis(200))));
     }
 
     #[cfg(unix)]

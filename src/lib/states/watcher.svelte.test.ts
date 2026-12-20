@@ -1029,4 +1029,49 @@ describe("Watcher", () => {
       expect(mockStat).not.toHaveBeenCalled();
     });
   });
+
+  describe("jobs of a previous page", () => {
+    function videoInFix() {
+      mockReadDir.mockImplementation(async (p) => (String(p).endsWith("/fix") ? [fileEntry("clip.mp4")] : []));
+      mockStat.mockImplementation((path: string | URL) =>
+        Promise.resolve(path.toString().endsWith(".mp4") ? FILE : DIRECTORY),
+      );
+    }
+
+    it("cancels its running job on cleanup, so a reloaded module does not leave ffmpeg running", async () => {
+      videoInFix();
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "new_video_job") return Promise.resolve(5);
+        if (cmd === "process_video") return new Promise(() => {});
+        return Promise.resolve(undefined);
+      });
+      await setPath("/videos");
+      expect(watcher.log.map((e) => e.status)).toEqual(["processing"]);
+      watcher.cleanup();
+      await drainAsync();
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_video", { jobId: 5 });
+    });
+
+    it("waits for the jobs of a previous page to stop before it starts one", async () => {
+      videoInFix();
+      let previousStopped!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "cancel_all_videos") return new Promise<void>((resolve) => (previousStopped = resolve));
+        if (cmd === "process_video") return new Promise(() => {});
+        return Promise.resolve(undefined);
+      });
+      const fresh = new Watcher({ loadFolder: async () => "", saveFolder: async () => {} });
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_all_videos");
+      fresh.path = "/videos";
+      await fresh.apply();
+      await drainAsync();
+      expect(mockInvoke).not.toHaveBeenCalledWith("new_video_job");
+
+      previousStopped();
+      await drainAsync();
+      expect(mockInvoke).toHaveBeenCalledWith("new_video_job");
+      expect(fresh.log.map((e) => e.status)).toEqual(["processing"]);
+      fresh.cleanup();
+    });
+  });
 });

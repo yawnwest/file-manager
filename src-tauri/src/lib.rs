@@ -83,6 +83,7 @@ pub fn run() {
             watcher::new_video_job,
             watcher::process_video,
             watcher::cancel_video,
+            watcher::cancel_all_videos,
             watcher::get_video_duration,
             file_browser::open_folder,
             write_tagged_files,

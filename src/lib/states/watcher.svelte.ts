@@ -90,6 +90,11 @@ export class Watcher {
   private _generation = 0;
 
   readonly cleanup: () => void;
+  /**
+   * Jobs still running in the backend belong to a previous page (a reload, or a module swapped during development);
+   * they are cancelled before this watcher starts its first job, so two ffmpeg never write the same file.
+   */
+  private readonly _previousJobsStopped: Promise<void>;
 
   get pathError() {
     return this._pathError;
@@ -97,9 +102,14 @@ export class Watcher {
 
   constructor(private readonly _store: FolderStore = new WatcherSettingsStore()) {
     this.cleanup = () => {
+      void this.cancelCurrent();
       this._generation++;
       this._stopWatching();
     };
+    this._previousJobsStopped = invoke("cancel_all_videos").then(
+      () => {},
+      (e: unknown) => console.error(e),
+    );
   }
 
   /**
@@ -422,6 +432,8 @@ export class Watcher {
   }
 
   private async _runNext() {
+    this._running = true;
+    await this._previousJobsStopped;
     const entry = this._queue.shift();
     if (!entry) {
       this._running = false;
