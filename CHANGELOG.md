@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Watcher: fixing or rotating a video kept only one audio and one subtitle track (and dropped MKV attachments such as fonts) before deleting the original. All video, audio and subtitle tracks and attachments are kept now; rotation only re-encodes the first video stream, so embedded cover art is copied unchanged.
 - Write tagged-files.txt reads Finder tags directly from the files instead of through Spotlight. On drives without a Spotlight index it found nothing and deleted every existing `tagged-files.txt`; it now also works there and picks up tags that are not indexed yet. A symlink pointing back to a parent folder no longer crashes the app in recursive mode.
 - Orphan filter: ticking "Only orphans" listed every file as an orphan until partner extensions were entered, so "Delete all" could trash the whole folder. Nothing is listed now until an extension is entered. Partner extensions may also be written with a leading dot (`.jpg`).
 - Orphan filter: files whose name contains `_o` at the start of a word (e.g. `photo_of_cat.raf`) were listed as orphans even when their partner existed. Only the camera prefix `_O` followed by a digit (`IMG_O1234`) is normalized now.
