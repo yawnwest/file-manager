@@ -31,7 +31,7 @@ Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
 - **File system access** goes primarily through `@tauri-apps/plugin-fs` from the frontend. Permissions are declared in `src-tauri/capabilities/default.json`; a new fs call usually needs a matching `fs:allow-*` entry there.
 - **Rust commands** (`#[tauri::command]`) exist only for what the plugins cannot do: `write_tagged_files` (macOS Finder tags from xattrs, `tagged_files.rs`), `move_to_trash` (`trash` crate; symlinks via NSFileManager on macOS, `trash_paths.rs`), `move_file` (rename with copy fallback across volumes, `file_move.rs`) in `src-tauri/src/lib.rs`; ffmpeg/ffprobe handling (`check_ffmpeg`, `process_video`, `cancel_video`, `get_video_duration`) in `src-tauri/src/watcher.rs`. Register new commands in the `invoke_handler` in `lib.rs`.
 - **`src-tauri/build.rs`** generates the dependency license list (cargo + npm) into `OUT_DIR`; it shells out to `cargo metadata` and reads `node_modules`.
-- **Regex input from users** is validated with `safe-regex2` before use (ReDoS protection). Keep that for any new user-supplied pattern.
+- **Regex input from users** is validated with `safe-regex2` before use (ReDoS protection). Keep that for any new user-supplied pattern. Globs (Include/Exclude) are not turned into regexes: `compileGlob` in `organizer-filters.ts` matches them in bounded time.
 
 ## Conventions
 

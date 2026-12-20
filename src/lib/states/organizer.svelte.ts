@@ -6,7 +6,7 @@ import type { DirEntry } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { globToRegex, isEmptyAfterDeletion, isEntryEmpty, isOrphanFile, matchesFilters } from "./organizer-filters";
+import { compileGlob, isEmptyAfterDeletion, isEntryEmpty, isOrphanFile, matchesFilters } from "./organizer-filters";
 import {
   computeNewName,
   formatDuration,
@@ -110,8 +110,8 @@ export class Organizer {
 
   // --- Derived scan inputs ---
   private readonly _compiledPatterns = $derived({
-    include: this.filters.includePatterns.map(globToRegex).filter((r) => r !== null),
-    exclude: this.filters.excludePatterns.map(globToRegex).filter((r) => r !== null),
+    include: this.filters.includePatterns.map(compileGlob),
+    exclude: this.filters.excludePatterns.map(compileGlob),
   });
   private readonly _scanConfig = $derived({
     path: this.dir,

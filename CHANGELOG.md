@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Include/Exclude patterns with many `*` (e.g. `*a*a*a*a*a*b`) could freeze the app for seconds on every scan. Patterns are now matched without regular expressions, in bounded time; what they match is unchanged.
 - Watcher: when the folder was changed while a video was being processed, a video with the same name in the new folder could be queued twice. The second run then failed, because the first had already deleted the file.
 - Watcher: after the window was reloaded while a video was being processed, the next videos got the same job ids as the old ones. Cancelling could then hit the wrong video or nothing at all, and a late cancel could stop the next video right away. Job ids are now handed out by the app's backend and never repeat; a cancel only applies to a video that is waiting or being processed.
 - Delete (macOS): symlinks could not be moved to the Trash at all; Finder refused them with "you don't have the necessary permission". Symlinks now go to the Trash directly (without Finder; the link's target is not touched).

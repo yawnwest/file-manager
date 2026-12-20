@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  globToRegex,
+  compileGlob,
   isEmptyAfterDeletion,
   isOrphan,
   isOrphanFile,
@@ -11,8 +11,8 @@ import type { FilterConfig } from "./organizer-types";
 
 function compiled(includes: string[], excludes: string[]) {
   return {
-    include: includes.map(globToRegex).filter((r) => r !== null) as RegExp[],
-    exclude: excludes.map(globToRegex).filter((r) => r !== null) as RegExp[],
+    include: includes.map(compileGlob),
+    exclude: excludes.map(compileGlob),
   };
 }
 
@@ -29,11 +29,11 @@ function filters(overrides: Partial<FilterConfig> = {}): FilterConfig {
 }
 
 function matches(pattern: string, path: string): boolean {
-  const r = globToRegex(pattern);
+  const r = compileGlob(pattern);
   return r !== null && r.test(path);
 }
 
-describe("globToRegex", () => {
+describe("compileGlob", () => {
   describe("no slash → filename match anywhere", () => {
     it("matches exact name at root", () => expect(matches(".husky", ".husky")).toBe(true));
     it("matches exact name in subdir", () => expect(matches(".husky", "a/.husky")).toBe(true));
@@ -90,23 +90,34 @@ describe("globToRegex", () => {
 
   describe("special characters", () => {
     it("? matches exactly one character", () => {
-      expect(globToRegex("a?c")!.test("abc")).toBe(true);
-      expect(globToRegex("a?c")!.test("ac")).toBe(false);
-      expect(globToRegex("a?c")!.test("a/c")).toBe(false);
+      expect(compileGlob("a?c")!.test("abc")).toBe(true);
+      expect(compileGlob("a?c")!.test("ac")).toBe(false);
+      expect(compileGlob("a?c")!.test("a/c")).toBe(false);
     });
 
     it("treats regex characters in names literally", () => {
       for (const name of ["file (1).txt", "[draft].md", "a+b", "{x}", "$HOME", "a|b", "^x"]) {
-        expect(globToRegex(name)!.test(name), name).toBe(true);
+        expect(compileGlob(name)!.test(name), name).toBe(true);
       }
-      expect(globToRegex("file (1).txt")!.test("file 1.txt")).toBe(false);
-      expect(globToRegex("a.b")!.test("axb")).toBe(false);
+      expect(compileGlob("file (1).txt")!.test("file 1.txt")).toBe(false);
+      expect(compileGlob("a.b")!.test("axb")).toBe(false);
     });
 
     it("**/ in the middle matches zero or more folders", () => {
-      expect(globToRegex("a/**/b")!.test("a/b")).toBe(true);
-      expect(globToRegex("a/**/b")!.test("a/x/y/b")).toBe(true);
-      expect(globToRegex("a/**/b")!.test("a/xb")).toBe(false);
+      expect(compileGlob("a/**/b")!.test("a/b")).toBe(true);
+      expect(compileGlob("a/**/b")!.test("a/x/y/b")).toBe(true);
+      expect(compileGlob("a/**/b")!.test("a/xb")).toBe(false);
+    });
+  });
+
+  describe("speed", () => {
+    it("stays fast for globs with many wildcards (no catastrophic backtracking)", () => {
+      const name = "a".repeat(60);
+      for (const glob of ["*a*a*a*a*a*a*b", "**/*a*a*a*a*a*a*b", "*a*a*a*a*a*a*b/**"]) {
+        const started = performance.now();
+        expect(compileGlob(glob)!.test(name)).toBe(false);
+        expect(performance.now() - started, glob).toBeLessThan(50);
+      }
     });
   });
 
