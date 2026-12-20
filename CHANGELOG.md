@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Watcher: a processed video could replace a file that was put into `output/` under the same name while ffmpeg was running, because the free name was picked before processing. The name is now picked when the video is moved, and existing files are never replaced.
 - Watcher: typing a folder path started watching every intermediate path the typing paused on, creating the working folders there and permanently deleting the contents of any existing `tmp` folder. Watching now starts only on Enter, when leaving the field or from the Open dialog, and ffmpeg works in its own `.fm-tmp` folder; a `tmp` folder is never cleared anymore (one left over from earlier versions can be deleted by hand).
 - Delete all: an entry marked as ignored was moved to the Trash anyway when its folder was listed too, because the whole folder was trashed. Such a folder is now kept ("Contains ignored entries") and only its other listed entries are deleted.
 - Watcher: rotating WebM videos encoded as VP8 or AV1 always failed, because unknown codecs fell back to H.264, which WebM does not accept. VP8 is re-encoded with libvpx and AV1 with libsvtav1 now.

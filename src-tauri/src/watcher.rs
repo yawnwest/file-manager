@@ -293,27 +293,45 @@ fn kill_pid(pid: u32) {
         .output();
 }
 
-async fn unique_output_path(output_dir: &str, filename: &str) -> String {
-    let output_dir_path = Path::new(output_dir);
-    let path = Path::new(filename);
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let ext = path
+/// Moves the finished `tmp_output` into `output_dir` under `filename`, or `stem (n).ext` when that name is taken.
+///
+/// The name is picked only now, after ffmpeg ran, and the move never replaces a file: a hard link fails when
+/// the target exists (unlike rename, which overwrites), so a file the user put into `output_dir` meanwhile stays.
+async fn move_to_output(
+    tmp_output: &Path,
+    output_dir: &Path,
+    filename: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let name = Path::new(filename);
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = name
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
 
-    let candidate = output_dir_path.join(filename);
-    if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
-        return candidate.to_string_lossy().into_owned();
-    }
-
-    let mut counter = 1u32;
+    let mut counter = 0u32;
     loop {
-        let candidate = output_dir_path.join(format!("{} ({}){}", stem, counter, ext));
-        if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
-            return candidate.to_string_lossy().into_owned();
-        }
+        let target = if counter == 0 {
+            output_dir.join(filename)
+        } else {
+            output_dir.join(format!("{stem} ({counter}){ext}"))
+        };
         counter += 1;
+        match tokio::fs::hard_link(tmp_output, &target).await {
+            Ok(()) => {
+                // a leftover is removed with the app's tmp folder later
+                let _ = tokio::fs::remove_file(tmp_output).await;
+                return Ok(target);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // file systems without hard links: check, then rename
+            Err(_) => {
+                if !tokio::fs::try_exists(&target).await? {
+                    tokio::fs::rename(tmp_output, &target).await?;
+                    return Ok(target);
+                }
+            }
+        }
     }
 }
 
@@ -350,7 +368,6 @@ async fn process_video_job(
         .to_string();
 
     let tmp_output = format!("{}/{}_{}", tmp_dir, operation, filename);
-    let output_path = unique_output_path(output_dir, &filename).await;
 
     let codec = if operation.starts_with("rotate_") {
         detect_video_codec(input).await.unwrap_or_default()
@@ -370,7 +387,7 @@ async fn process_video_job(
     }
     result?;
 
-    tokio::fs::rename(&tmp_output, &output_path)
+    let output_path = move_to_output(Path::new(&tmp_output), Path::new(output_dir), &filename)
         .await
         .map_err(|e| format!("Failed to move output: {}", e))?;
 
@@ -589,33 +606,29 @@ mod tests {
     }
 
     #[test]
-    fn unique_output_path_adds_numeric_suffix_when_needed() {
+    fn move_to_output_never_replaces_a_file_that_appeared_meanwhile() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
+        let dir = std::env::temp_dir().join(format!("fm-output-{}", std::process::id()));
+        let (tmp_dir, output_dir) = (dir.join(".fm-tmp"), dir.join("output"));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let tmp_output = tmp_dir.join("fix_clip.mp4");
+        std::fs::write(&tmp_output, b"processed").unwrap();
+        // copied into output/ by the user while ffmpeg was running
+        std::fs::write(output_dir.join("clip.mp4"), b"user file").unwrap();
 
-        let temp_dir = std::env::temp_dir().join(format!(
-            "file-manager-tests-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
+        let result = runtime.block_on(move_to_output(&tmp_output, &output_dir, "clip.mp4"));
+        let user_file = std::fs::read(output_dir.join("clip.mp4"));
+        let moved = std::fs::read(output_dir.join("clip (1).mp4"));
+        let tmp_left = tmp_output.exists();
+        let _ = std::fs::remove_dir_all(&dir);
 
-        let existing_file = temp_dir.join("sample.mp4");
-        std::fs::write(&existing_file, b"fake").unwrap();
-
-        let output_path =
-            runtime.block_on(unique_output_path(temp_dir.to_str().unwrap(), "sample.mp4"));
-
-        assert_eq!(
-            output_path,
-            temp_dir.join("sample (1).mp4").to_string_lossy()
-        );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
+        assert_eq!(user_file.unwrap(), b"user file");
+        assert_eq!(result.unwrap(), output_dir.join("clip (1).mp4"));
+        assert_eq!(moved.unwrap(), b"processed");
+        assert!(!tmp_left);
     }
 }
