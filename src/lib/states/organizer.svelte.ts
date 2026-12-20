@@ -694,9 +694,9 @@ export class Organizer {
           if (!this.filters.isEmpty || (await isEntryEmpty(`${this.path}/${entryRelPath}`, true).catch(() => false))) {
             let passesOrphanCheck = true;
             if (siblingMap) {
-              const [base] = lowerSplit(entry.name ?? "");
-              // _O/_o prefix (IMG_O1234) maps to the main file base (IMG_1234); only non-_O partners count
-              passesOrphanCheck = isOrphanFile(base, siblingMap, this.filters.orphanCheck!.partnerExtensions);
+              const [base, ext] = lowerSplit(entry.name ?? "");
+              // a camera sidecar IMG_O1234.AAE belongs to IMG_1234; only non-_O partners count for it
+              passesOrphanCheck = isOrphanFile(base, ext, siblingMap, this.filters.orphanCheck!.partnerExtensions);
             }
             if (passesOrphanCheck) {
               result.push({ path: entryRelPath, isFile: true, ignored: false });

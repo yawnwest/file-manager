@@ -72,16 +72,18 @@ export function normalizeOrphanBase(base: string): string {
 }
 
 /**
- * Whether a file with the lowercased `base` has no partner among its siblings.
+ * Whether a file with the lowercased `base` and `ext` has no partner among its siblings.
  * `siblingsByBase` maps each lowercased base name in the directory to its lowercased extensions.
+ * Only camera sidecars (.aae) use the _O naming; any other file is looked up under its own base.
  */
 export function isOrphanFile(
   base: string,
+  ext: string,
   siblingsByBase: ReadonlyMap<string, ReadonlySet<string>>,
   partnerExtensions: string[],
 ): boolean {
   if (partnerExtensions.length === 0) return false;
-  const siblings = siblingsByBase.get(normalizeOrphanBase(base));
+  const siblings = siblingsByBase.get(ext === "aae" ? normalizeOrphanBase(base) : base);
   return !siblings || isOrphan(siblings, partnerExtensions);
 }
 

@@ -171,11 +171,11 @@ describe("isOrphanFile", () => {
   const check = isOrphanFile;
 
   it("is never an orphan without partner extensions, even when no sibling base exists", () =>
-    expect(check("img_o1234", new Map([["img_o1234", new Set(["aae"])]]), [])).toBe(false));
+    expect(check("img_o1234", "aae", new Map([["img_o1234", new Set(["aae"])]]), [])).toBe(false));
 
   it("photo_of_cat.raf is NOT orphan when photo_of_cat.jpg exists", () => {
     const map = new Map([["photo_of_cat", new Set(["raf", "jpg"])]]);
-    expect(check("photo_of_cat", map, ["jpg"])).toBe(false);
+    expect(check("photo_of_cat", "raf", map, ["jpg"])).toBe(false);
   });
 
   it("IMG_O1234.AAE is NOT orphan when IMG_1234.JPG exists", () => {
@@ -183,27 +183,40 @@ describe("isOrphanFile", () => {
       ["img_o1234", new Set(["aae"])],
       ["img_1234", new Set(["jpg"])],
     ]);
-    expect(check("img_o1234", map, ["jpg", "heic"])).toBe(false);
+    expect(check("img_o1234", "aae", map, ["jpg", "heic"])).toBe(false);
   });
 
   it("IMG_O1234.AAE IS orphan when no non-_O JPG exists", () => {
     const map = new Map([["img_o1234", new Set(["aae"])]]);
-    expect(check("img_o1234", map, ["jpg", "heic"])).toBe(true);
+    expect(check("img_o1234", "aae", map, ["jpg", "heic"])).toBe(true);
   });
 
   it("IMG_O1234.AAE IS orphan when only IMG_O1234.JPG exists (same _O partner does not count)", () => {
     const map = new Map([["img_o1234", new Set(["aae", "jpg"])]]);
-    expect(check("img_o1234", map, ["jpg", "heic"])).toBe(true);
+    expect(check("img_o1234", "aae", map, ["jpg", "heic"])).toBe(true);
   });
 
   it("IMG_1234.RAF without _o: has JPG partner → not orphan", () => {
     const map = new Map([["img_1234", new Set(["raf", "jpg"])]]);
-    expect(check("img_1234", map, ["jpg", "heic"])).toBe(false);
+    expect(check("img_1234", "raf", map, ["jpg", "heic"])).toBe(false);
+  });
+
+  it("only maps _O for AAE sidecars: scan_o1.tif is NOT orphan when scan_o1.jpg exists", () => {
+    const map = new Map([["scan_o1", new Set(["tif", "jpg"])]]);
+    expect(check("scan_o1", "tif", map, ["jpg"])).toBe(false);
+  });
+
+  it("scan_o1.tif IS orphan when only scan_1.jpg exists", () => {
+    const map = new Map([
+      ["scan_o1", new Set(["tif"])],
+      ["scan_1", new Set(["jpg"])],
+    ]);
+    expect(check("scan_o1", "tif", map, ["jpg"])).toBe(true);
   });
 
   it("IMG_1234.RAF without _o: no JPG partner → orphan", () => {
     const map = new Map([["img_1234", new Set(["raf"])]]);
-    expect(check("img_1234", map, ["jpg", "heic"])).toBe(true);
+    expect(check("img_1234", "raf", map, ["jpg", "heic"])).toBe(true);
   });
 });
 
