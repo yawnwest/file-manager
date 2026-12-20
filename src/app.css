@@ -30,13 +30,15 @@ body {
 }
 
 input,
+select,
 button {
   border: 1px solid var(--color-border);
   border-radius: 4px;
   padding: 0.25rem 0.5rem;
 }
 
-input:not([type="checkbox"]):not([type="radio"]) {
+input:not([type="checkbox"]):not([type="radio"]),
+select {
   background-color: var(--color-surface);
 }
 
@@ -47,12 +49,21 @@ button {
   cursor: pointer;
 }
 
+/* Button showing only an <Icon>: as tall as the text field next to it */
+.icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+}
+
 button:active:not(:disabled) {
   background-color: color-mix(in srgb, var(--btn-color) 80%, black);
 }
 
 button:disabled,
-input:disabled {
+input:disabled,
+select:disabled {
   opacity: 0.6;
   cursor: not-allowed;
   transition: opacity 0s 150ms;

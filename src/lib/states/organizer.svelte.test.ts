@@ -1163,4 +1163,112 @@ describe("Organizer", () => {
       expect(organizer.moveTargetError).not.toBe("");
     });
   });
+
+  describe("action", () => {
+    it("turns Exclude Folders on when Move is chosen", async () => {
+      organizer.filters.excludeFolders = false;
+      organizer.action = "move";
+      await tick();
+      expect(organizer.filters.excludeFolders).toBe(true);
+    });
+  });
+
+  describe("profiles", () => {
+    it("toProfile holds only the chosen sections, never the folder", () => {
+      organizer.path = "/test";
+      organizer.scanConfig.recursive = true;
+      organizer.filters.includePatterns = ["*.mp4"];
+      organizer.renameConfig.matchPattern = "(?<n>.*)";
+      const profile = organizer.toProfile("p", ["filters", "rename"]);
+      expect(profile).toEqual({
+        name: "p",
+        filters: expect.objectContaining({ recursive: true, includePatterns: ["*.mp4"] }),
+        rename: { matchPattern: "(?<n>.*)", renamePattern: "$<filename>" },
+      });
+      expect(JSON.stringify(profile)).not.toContain("/test");
+    });
+
+    it("toProfile returns a copy that later edits do not change", () => {
+      organizer.filters.includePatterns = ["*.mp4"];
+      const profile = organizer.toProfile("p", ["filters"]);
+      organizer.filters.includePatterns = ["*.mkv"];
+      expect(profile.filters?.includePatterns).toEqual(["*.mp4"]);
+    });
+
+    it("applyProfile sets the sections the profile holds and leaves the rest", () => {
+      organizer.path = "/test";
+      organizer.moveConfig.targetPath = "/keep";
+      organizer.renameConfig.matchPattern = "keep";
+      organizer.applyProfile({
+        name: "p",
+        filters: {
+          recursive: true,
+          includePatterns: ["*.mp4"],
+          excludePatterns: [],
+          excludeFiles: true,
+          excludeFolders: false,
+          excludeSystemFiles: false,
+          isEmpty: true,
+        },
+        action: "rename",
+      });
+      expect(organizer.path).toBe("/test");
+      expect(organizer.scanConfig.recursive).toBe(true);
+      expect(organizer.filters.includePatterns).toEqual(["*.mp4"]);
+      expect(organizer.filters.excludeFiles).toBe(true);
+      expect(organizer.filters.isEmpty).toBe(true);
+      expect("recursive" in organizer.filters).toBe(false);
+      expect(organizer.action).toBe("rename");
+      expect(organizer.moveConfig.targetPath).toBe("/keep");
+      expect(organizer.renameConfig.matchPattern).toBe("keep");
+    });
+
+    it("applyProfile does not share the profile's objects with the organizer", () => {
+      const profile = organizer.toProfile("p", ["filters", "move", "rename"]);
+      organizer.applyProfile(profile);
+      organizer.filters.includePatterns.push("*.avi");
+      organizer.moveConfig.targetPath = "/changed";
+      organizer.renameConfig.matchPattern = "changed";
+      expect(profile.filters?.includePatterns).toEqual([]);
+      expect(profile.move?.targetPath).toBe("");
+      expect(profile.rename?.matchPattern).toBe(".*");
+    });
+
+    it("applyProfile with Move keeps folders excluded even if the profile's filters list them", async () => {
+      organizer.applyProfile({
+        name: "p",
+        action: "move",
+        filters: { ...organizer.toProfile("x", ["filters"]).filters!, excludeFolders: false },
+      });
+      await tick();
+      expect(organizer.filters.excludeFolders).toBe(true);
+    });
+
+    it("applyProfile rescans the folder with the new filters", async () => {
+      await triggerScan();
+      mockReadDir.mockClear();
+      organizer.applyProfile({
+        name: "p",
+        filters: { ...organizer.toProfile("x", ["filters"]).filters!, isEmpty: true },
+      });
+      await tick();
+      await drainAsync();
+      expect(mockReadDir).toHaveBeenCalled();
+    });
+
+    it("applyProfile does nothing while an operation runs", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt")]);
+      await triggerScan();
+      let finish!: () => void;
+      mockExists.mockResolvedValue(true);
+      mockInvoke.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+      const deleting = organizer.deleteAll();
+      await drainAsync(0);
+      expect(organizer.isExecuting).toBe(true);
+      organizer.applyProfile({ name: "p", action: "rename" });
+      expect(organizer.action).toBe("delete");
+      finish();
+      await deleting;
+    });
+  });
 });

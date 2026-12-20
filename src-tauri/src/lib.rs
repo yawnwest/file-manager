@@ -1,6 +1,7 @@
 include!(concat!(env!("OUT_DIR"), "/dep_licenses.rs"));
 
 mod file_move;
+mod profiles_folder;
 mod trash_paths;
 mod watcher;
 
@@ -53,12 +54,24 @@ async fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
 use tauri::Manager;
 #[cfg(target_os = "macos")]
 use tauri::menu::MenuItemKind;
-use tauri::menu::{AboutMetadataBuilder, Menu, PredefinedMenuItem};
+use tauri::menu::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 pub fn run() {
     tauri::Builder::default()
         .manage(watcher::Jobs::default())
         .setup(setup)
+        .on_menu_event(|app, event| {
+            if event.id() == profiles_folder::MENU_ID
+                && let Err(message) = profiles_folder::open(app)
+            {
+                app.dialog()
+                    .message(message)
+                    .title("Profiles folder")
+                    .kind(MessageDialogKind::Error)
+                    .show(|_| {});
+            }
+        })
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -117,6 +130,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ),
     )?;
 
+    let open_profiles = MenuItem::with_id(
+        app,
+        profiles_folder::MENU_ID,
+        "Open Profiles Folder",
+        true,
+        None::<&str>,
+    )?;
+
     // On Windows/Linux: build custom menu without duplicates
     // On macOS: use default menu and update it
     #[cfg(not(target_os = "macos"))]
@@ -126,6 +147,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let menu = Menu::new(app.handle())?;
 
         let file_menu = Submenu::new(app.handle(), "File", true)?;
+        file_menu.append(&open_profiles)?;
+        file_menu.append(&PredefinedMenuItem::separator(app)?)?;
         file_menu.append(&PredefinedMenuItem::quit(app, None)?)?;
         menu.append(&file_menu)?;
 
@@ -163,12 +186,47 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             app_submenu.insert(&about, 0)?;
         }
 
-        for item in menu.items()? {
-            if let MenuItemKind::Submenu(sub) = item
-                && sub.text()? == "Help"
-            {
-                menu.remove(&sub)?;
-                break;
+        if let Some(help) = submenu(&menu, "Help")? {
+            menu.remove(&help)?;
+        }
+
+        if let Some(file) = submenu(&menu, "File")? {
+            file.insert(&open_profiles, 0)?;
+            file.insert(&PredefinedMenuItem::separator(app)?, 1)?;
+        }
+
+        // Close Window already sits in File (with the same ⌘W), where macOS apps keep it
+        if let Some(window_menu) = submenu(&menu, "Window")? {
+            let items = window_menu.items()?;
+            let close_idx = items.iter().position(|item| {
+                matches!(item, MenuItemKind::Predefined(p) if p.text().is_ok_and(|t| t.contains("Close")))
+            });
+            if let Some(idx) = close_idx {
+                window_menu.remove_at(idx)?;
+                // drop the separator that stood before it
+                if idx > 0
+                    && matches!(items.get(idx - 1), Some(MenuItemKind::Predefined(p)) if p.text().is_ok_and(|t| t.is_empty()))
+                {
+                    window_menu.remove_at(idx - 1)?;
+                }
+            }
+        }
+
+        // macOS names this item after the state the window would change to, not "Toggle Full Screen"
+        if let Some(view) = submenu(&menu, "View")? {
+            for item in view.items()? {
+                view.remove(&item)?;
+            }
+            let fullscreen = PredefinedMenuItem::fullscreen(app, Some(fullscreen_label(false)))?;
+            view.append(&fullscreen)?;
+            if let Some(window) = app.get_webview_window("main") {
+                let watched = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Resized(_) = event {
+                        let is_fullscreen = watched.is_fullscreen().unwrap_or(false);
+                        let _ = fullscreen.set_text(fullscreen_label(is_fullscreen));
+                    }
+                });
             }
         }
 
@@ -176,6 +234,31 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn submenu<R: tauri::Runtime>(
+    menu: &Menu<R>,
+    title: &str,
+) -> tauri::Result<Option<tauri::menu::Submenu<R>>> {
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(sub) = item
+            && sub.text()? == title
+        {
+            return Ok(Some(sub));
+        }
+    }
+    Ok(None)
+}
+
+/// Label of the View menu's full screen item, as macOS apps word it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn fullscreen_label(is_fullscreen: bool) -> &'static str {
+    if is_fullscreen {
+        "Exit Full Screen"
+    } else {
+        "Enter Full Screen"
+    }
 }
 
 fn tauri_product_name() -> Option<String> {
@@ -268,6 +351,12 @@ fn parse_npm_deps(content: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_label_names_the_state_to_change_to() {
+        assert_eq!(fullscreen_label(false), "Enter Full Screen");
+        assert_eq!(fullscreen_label(true), "Exit Full Screen");
+    }
 
     // --- parse_cargo_deps ---
 

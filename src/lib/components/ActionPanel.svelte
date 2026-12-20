@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { Organizer } from "../states/organizer.svelte";
+  import type { Action, Organizer } from "../states/organizer.svelte";
+  import Icon from "./Icon.svelte";
 
   let {
-    action = $bindable<"delete" | "move" | "rename">(),
+    action = $bindable<Action>(),
     organizer,
     disabled,
     disabledExecute,
@@ -15,7 +16,7 @@
     writingTags,
     writeTagsResult,
   }: {
-    action: "delete" | "move" | "rename";
+    action: Action;
     organizer: Organizer;
     disabled: boolean;
     disabledExecute: boolean;
@@ -94,7 +95,15 @@
           class={{ invalid: organizer.moveConfig.targetPath && !organizer.moveTargetIsValid }}
           {disabled}
         />
-        <button onclick={onOpenMoveTarget} {disabled}>Open …</button>
+        <button
+          class="icon-btn"
+          onclick={onOpenMoveTarget}
+          {disabled}
+          title="Choose target folder …"
+          aria-label="Choose target folder"
+        >
+          <Icon name="folder" />
+        </button>
       </div>
     </div>
     {#if organizer.moveTargetError}

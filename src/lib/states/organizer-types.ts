@@ -33,3 +33,5 @@ export interface FilterConfig {
   isEmpty: boolean;
   orphanCheck?: { partnerExtensions: string[] };
 }
+
+export type Action = "delete" | "move" | "rename";
