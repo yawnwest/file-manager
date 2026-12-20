@@ -1,0 +1,55 @@
+# CLAUDE.md
+
+Desktop batch file organizer (rename/move/delete/filter) plus a folder watcher that post-processes videos with ffmpeg.
+Tauri 2 app: SvelteKit 3 + Svelte 5 (runes) frontend in `src/`, Rust backend in `src-tauri/`.
+
+## Commands
+
+```sh
+pnpm install            # Node version from .node-version, pnpm version from package.json "packageManager"
+pnpm tauri dev          # run the app (Vite dev server on fixed port 1420)
+pnpm lint               # ESLint
+pnpm format             # Prettier (write); format:check in CI
+pnpm check              # svelte-kit sync + svelte-check; must report 0 errors AND 0 warnings
+pnpm test               # Vitest (src/**/*.test.ts, src/**/*.test.svelte.ts)
+pnpm build              # static frontend build into build/
+
+# Rust, run inside src-tauri/
+cargo fmt
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+Run a single frontend test: `pnpm vitest run src/lib/states/organizer-rename.test.ts`.
+Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
+
+## Architecture
+
+- **SPA only.** `src/routes/+layout.ts` sets `ssr = false`; `adapter-static` with `index.html` fallback. No server code: SvelteKit server features (form actions, remote functions, `+server.ts`) do not apply.
+- **State lives in classes** in `src/lib/states/*.svelte.ts` (`Organizer`, `Watcher`, `zoom`) using `$state`/`$derived`. Components in `src/lib/components/` are thin views over these.
+- **Pure logic is split out** of the state classes into plain `.ts` modules (`organizer-filters.ts`, `organizer-rename.ts`, `utils/`) so it can be unit tested without Svelte. Put new logic there and test it.
+- **File system access** goes primarily through `@tauri-apps/plugin-fs` from the frontend. Permissions are declared in `src-tauri/capabilities/default.json`; a new fs call usually needs a matching `fs:allow-*` entry there.
+- **Rust commands** (`#[tauri::command]`) exist only for what the plugins cannot do: `write_tagged_files` (macOS `mdfind`), `move_to_trash` (`trash` crate) in `src-tauri/src/lib.rs`; ffmpeg/ffprobe handling (`check_ffmpeg`, `process_video`, `cancel_video`, `get_video_duration`) in `src-tauri/src/watcher.rs`. Register new commands in the `invoke_handler` in `lib.rs`.
+- **`src-tauri/build.rs`** generates the dependency license list (cargo + npm) into `OUT_DIR`; it shells out to `cargo metadata` and reads `node_modules`.
+- **Regex input from users** is validated with `safe-regex2` before use (ReDoS protection). Keep that for any new user-supplied pattern.
+
+## Conventions
+
+- **Svelte 5, current syntax only.** No `class:` directives (use `class={[...]}` / `class={{...}}`), no `use:` actions (use `{@attach ...}` with `Attachment` from `svelte/attachments`), no `{@const}` (use `{const x = $derived(...)}`), no stores or `export let`. `pnpm check` flags deprecated syntax as warnings; keep it at zero.
+- TypeScript strict, `checkJs` on. Prettier: print width 120, LF.
+- Rust: edition 2024, `rust-version` in `Cargo.toml` tracks the highest MSRV among dependencies. Clippy warnings are errors.
+- Commits follow Conventional Commits (enforced by commitlint): `feat:`, `fix:`, `build:`, `chore:`, `refactor:` ...
+- Pre-commit hook runs lint-staged, `pnpm check` when `src/` changes, and `cargo fmt` + clippy when `src-tauri/` changes.
+- Record user-facing changes in `CHANGELOG.md` under `[Unreleased]`.
+
+## Releases
+
+1. `pnpm version <x.y.z>` — `scripts/version.mjs` syncs the version into `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `Cargo.lock` (`.npmrc` disables npm's own tag).
+2. Merge to `main`, then `git tag v<x.y.z> && git push origin v<x.y.z>`.
+3. `.github/workflows/release.yml` builds macOS (universal), Windows and Linux via `tauri-action`, signs updater artifacts and publishes the GitHub release that the in-app updater reads.
+
+## CI and dependencies
+
+- GitHub Actions are pinned to commit SHAs with a version comment; Dependabot updates both. Keep new actions pinned the same way and give each job minimal `permissions`.
+- CI runs frontend and backend jobs on Linux, Windows and macOS, plus `cargo audit`. Linux needs the WebKitGTK/ayatana packages listed in the workflows; keep `ci.yml` and `release.yml` in sync.
+- Dependabot opens weekly grouped PRs for npm, cargo and actions.

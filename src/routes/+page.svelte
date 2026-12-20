@@ -18,19 +18,21 @@
 <main>
   <div class="tabs" role="tablist">
     <button
-      class="tab"
-      class:active={activeTab === "organizer"}
+      class={["tab", { active: activeTab === "organizer" }]}
       role="tab"
       aria-selected={activeTab === "organizer"}
-      onclick={() => (activeTab = "organizer")}>Organizer</button
+      onclick={() => (activeTab = "organizer")}
     >
+      Organizer
+    </button>
     <button
-      class="tab"
-      class:active={activeTab === "watcher"}
+      class={["tab", { active: activeTab === "watcher" }]}
       role="tab"
       aria-selected={activeTab === "watcher"}
-      onclick={() => (activeTab = "watcher")}>Watcher</button
+      onclick={() => (activeTab = "watcher")}
     >
+      Watcher
+    </button>
     {#if zoom.value !== 1}
       <button class="zoom-reset" onclick={() => (zoom.value = 1)}>
         {Math.round(zoom.value * 100)}%
@@ -38,10 +40,10 @@
     {/if}
   </div>
 
-  <div class="tab-content" class:hidden={activeTab !== "organizer"}>
+  <div class={["tab-content", { hidden: activeTab !== "organizer" }]}>
     <OrganizerView />
   </div>
-  <div class="tab-content" class:hidden={activeTab !== "watcher"}>
+  <div class={["tab-content", { hidden: activeTab !== "watcher" }]}>
     <WatcherView />
   </div>
 </main>

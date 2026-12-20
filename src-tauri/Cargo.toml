@@ -1,9 +1,10 @@
 [package]
 name = "file-manager"
 version = "0.7.0"
-description = "A Tauri App"
+description = "A cross-platform file manager built with Tauri and SvelteKit"
 authors = ["yawn west"]
-edition = "2021"
+edition = "2024"
+rust-version = "1.94"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

@@ -88,17 +88,19 @@
         id="folder-input"
         placeholder="Enter a folder path..."
         bind:value={organizer.path}
-        class:invalid={!organizer.pathIsValid}
+        class={{ invalid: !organizer.pathIsValid }}
         aria-invalid={!organizer.pathIsValid || undefined}
         disabled={organizer.isExecuting}
-        use:cleanPaste
+        {@attach cleanPaste}
       />
       <button onclick={openFolder} disabled={organizer.isExecuting}>Open …</button>
       <button
         onclick={() => organizer.reload()}
         disabled={organizer.state !== "idle" && organizer.state !== "done" && organizer.state !== "scanning"}
-        aria-label="Reload folder">↺</button
+        aria-label="Reload folder"
       >
+        ↺
+      </button>
       <label>
         <input type="checkbox" bind:checked={organizer.scanConfig.recursive} disabled={organizer.isExecuting} /> Recursive
       </label>

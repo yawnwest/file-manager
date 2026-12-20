@@ -1,20 +1,16 @@
-export function cleanPaste(node: HTMLInputElement) {
+import type { Attachment } from "svelte/attachments";
+
+/** Strips single and double quotes from pasted text, e.g. paths copied via "Copy as Path". */
+export const cleanPaste: Attachment<HTMLInputElement> = (node) => {
   const handler = (event: ClipboardEvent) => {
     const pastedText = event.clipboardData?.getData("text");
     if (pastedText) {
-      // Remove single and double quotes from pasted text
-      const cleanedText = pastedText.replace(/['\"]/g, "");
-      node.value = cleanedText;
+      node.value = pastedText.replace(/['"]/g, "");
       node.dispatchEvent(new Event("input", { bubbles: true }));
       event.preventDefault();
     }
   };
 
   node.addEventListener("paste", handler);
-
-  return {
-    destroy() {
-      node.removeEventListener("paste", handler);
-    },
-  };
-}
+  return () => node.removeEventListener("paste", handler);
+};
