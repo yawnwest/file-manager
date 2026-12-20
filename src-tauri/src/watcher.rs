@@ -508,6 +508,10 @@ struct InputId {
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
     dev_ino: (u64, u64),
+    /// Volume serial number and file index, the Windows counterpart of device and inode. Size and mtime alone
+    /// are not enough there: a replacement of the same size can get the same mtime (coarse timer ticks).
+    #[cfg(windows)]
+    volume_file: (u32, u64),
 }
 
 async fn input_id(path: &str) -> std::io::Result<InputId> {
@@ -520,7 +524,25 @@ async fn input_id(path: &str) -> std::io::Result<InputId> {
             use std::os::unix::fs::MetadataExt;
             (meta.dev(), meta.ino())
         },
+        #[cfg(windows)]
+        volume_file: windows_file_id(path)?,
     })
+}
+
+#[cfg(windows)]
+fn windows_file_id(path: &str) -> std::io::Result<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the handle is open for the call, and an all-zero BY_HANDLE_FILE_INFORMATION is a valid value
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((info.dwVolumeSerialNumber, index))
 }
 
 /// Deletes the processed input, unless it is no longer the file ffmpeg read (replaced or still being written):
