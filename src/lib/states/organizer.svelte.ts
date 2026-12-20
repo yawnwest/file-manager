@@ -376,7 +376,8 @@ export class Organizer {
             entry.status = { ok: false, message: "Already exists" };
             continue;
           }
-          await rename(oldFullPath, newFullPath);
+          // the backend falls back to copy + delete when the target is on another volume
+          await invoke("move_file", { from: oldFullPath, to: newFullPath });
           entry.status = { ok: true };
         } catch (e) {
           entry.status = { ok: false, message: errMsg(e) };

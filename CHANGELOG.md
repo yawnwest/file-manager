@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Move failed with "Cross-device link" when the target folder was on another drive or partition. Files are now copied (keeping permissions and modification time) and the original is removed once the copy is complete; an existing file at the target is never overwritten.
 - Rename: changing only the letter case of a name (`photo.JPG` → `Photo.JPG`) always failed with "Already exists" on macOS and Windows. Such entries now go through a temporary name; on case-sensitive file systems an existing different file is still never overwritten.
 - Recursive rename: when a folder and entries inside it were renamed together, the folder was renamed first and every entry inside it failed. Entries are now renamed from the deepest level up.
 - Watcher: rotated HEVC videos (the iPhone default) were written with the `hev1` tag, which QuickTime and Photos refuse to play, after the original had been deleted. They are tagged `hvc1` now.

@@ -1,5 +1,6 @@
 include!(concat!(env!("OUT_DIR"), "/dep_licenses.rs"));
 
+mod file_move;
 mod watcher;
 
 #[cfg(target_os = "macos")]
@@ -28,6 +29,17 @@ async fn write_tagged_files(dir: String, recursive: bool) -> Result<serde_json::
     }
 }
 
+/// Moves a file, also to another volume, where a plain rename fails.
+#[tauri::command]
+async fn move_file(from: String, to: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        file_move::move_file(std::path::Path::new(&from), std::path::Path::new(&to))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
     trash::delete_all(paths).map_err(|e| e.to_string())
@@ -53,6 +65,7 @@ pub fn run() {
             watcher::cancel_video,
             watcher::get_video_duration,
             write_tagged_files,
+            move_file,
             move_to_trash
         ])
         .build(tauri::generate_context!())

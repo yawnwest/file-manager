@@ -27,7 +27,7 @@ const mockStat = vi.mocked(stat);
 const mockReadDir = vi.mocked(readDir);
 const mockIsEntryEmpty = vi.mocked(isEntryEmpty);
 const mockExists = vi.mocked(exists);
-const mockMoveToTrash = vi.mocked(invoke);
+const mockInvoke = vi.mocked(invoke);
 
 type FakeDirEntry = Awaited<ReturnType<typeof readDir>>[number];
 
@@ -267,14 +267,14 @@ describe("Organizer", () => {
   describe("deleteAll()", () => {
     beforeEach(async () => {
       mockExists.mockResolvedValue(true);
-      mockMoveToTrash.mockResolvedValue(undefined);
+      mockInvoke.mockResolvedValue(undefined);
       mockReadDir.mockResolvedValue([file("a.txt"), file("b.txt")]);
       await triggerScan();
     });
 
     it("sets state to deleting during execution, then done", async () => {
       let stateWhileDeleting: string | null = null;
-      mockMoveToTrash.mockImplementation(async () => {
+      mockInvoke.mockImplementation(async () => {
         stateWhileDeleting = organizer.state;
       });
       await organizer.deleteAll();
@@ -284,8 +284,8 @@ describe("Organizer", () => {
 
     it("marks each entry ok after successful removal", async () => {
       await organizer.deleteAll();
-      expect(mockMoveToTrash).toHaveBeenCalledTimes(1);
-      expect(mockMoveToTrash).toHaveBeenCalledWith("move_to_trash", {
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+      expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", {
         paths: ["/test/b.txt", "/test/a.txt"],
       });
       expect(organizer.entries.every((e) => e.status?.ok === true)).toBe(true);
@@ -302,13 +302,13 @@ describe("Organizer", () => {
       mockExists.mockResolvedValue(false);
       await organizer.deleteAll();
       expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not found" });
-      expect(mockMoveToTrash).not.toHaveBeenCalled();
+      expect(mockInvoke).not.toHaveBeenCalled();
     });
 
     it("marks entry with error message when remove throws", async () => {
-      mockMoveToTrash.mockRejectedValue(new Error("permission denied"));
+      mockInvoke.mockRejectedValue(new Error("permission denied"));
       await organizer.deleteAll();
-      expect(mockMoveToTrash).toHaveBeenCalledTimes(1);
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
       expect(organizer.entries.every((e) => e.status?.ok === false)).toBe(true);
       expect(organizer.entries.every((e) => e.status?.ok === false && e.status.message === "permission denied")).toBe(
         true,
@@ -329,7 +329,7 @@ describe("Organizer", () => {
       expect(organizer.state).toBe("deleting");
 
       await organizer.deleteAll(); // returns early
-      expect(mockMoveToTrash).not.toHaveBeenCalled();
+      expect(mockInvoke).not.toHaveBeenCalled();
 
       resolveExists(false);
       await first;
@@ -342,14 +342,14 @@ describe("Organizer", () => {
       await triggerScan();
 
       const deletedPaths: string[] = [];
-      mockMoveToTrash.mockImplementation(async (_command, args) => {
+      mockInvoke.mockImplementation(async (_command, args) => {
         deletedPaths.push(...(args as { paths: string[] }).paths);
       });
 
       await organizer.deleteAll();
 
       expect(deletedPaths).toEqual(["/test/sub"]);
-      expect(mockMoveToTrash).toHaveBeenCalledTimes(1);
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
       expect(organizer.entries.every((e) => e.status?.ok === true)).toBe(true);
     });
 
@@ -366,7 +366,7 @@ describe("Organizer", () => {
 
         await organizer.deleteAll();
 
-        expect(mockMoveToTrash).not.toHaveBeenCalled();
+        expect(mockInvoke).not.toHaveBeenCalled();
         expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
       });
 
@@ -377,7 +377,7 @@ describe("Organizer", () => {
 
         await organizer.deleteAll();
 
-        expect(mockMoveToTrash).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/mydir"] });
+        expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/mydir"] });
         expect(organizer.entries[0].status?.ok).toBe(true);
       });
 
@@ -389,7 +389,7 @@ describe("Organizer", () => {
 
         await organizer.deleteAll();
 
-        expect(mockMoveToTrash).not.toHaveBeenCalled();
+        expect(mockInvoke).not.toHaveBeenCalled();
         expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
       });
 
@@ -400,7 +400,7 @@ describe("Organizer", () => {
 
         await organizer.deleteAll();
 
-        expect(mockMoveToTrash).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/empty.txt"] });
+        expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/empty.txt"] });
         expect(organizer.entries[0].status?.ok).toBe(true);
       });
     });
@@ -679,21 +679,22 @@ describe("Organizer", () => {
 
   describe("moveAll()", () => {
     const TARGET = "/target";
+    const moveFileCalls = () => mockInvoke.mock.calls.filter(([cmd]) => cmd === "move_file").map(([, args]) => args);
 
     beforeEach(async () => {
       organizer.moveConfig.targetPath = TARGET;
       await tick();
       await drainAsync();
       mockExists.mockResolvedValue(false);
-      vi.mocked(rename).mockResolvedValue(undefined);
+      mockInvoke.mockResolvedValue(undefined);
       mockReadDir.mockResolvedValue([file("a.txt"), file("b.txt")]);
       await triggerScan();
     });
 
     it("sets state to moving during execution, then done", async () => {
       let stateWhileMoving: string | null = null;
-      vi.mocked(rename).mockImplementation(async () => {
-        stateWhileMoving = organizer.state;
+      mockInvoke.mockImplementation(async (cmd) => {
+        if (cmd === "move_file") stateWhileMoving = organizer.state;
       });
       mockExists.mockResolvedValueOnce(true).mockResolvedValue(false); // oldFullPath exists, newFullPath does not
       await organizer.moveAll();
@@ -701,11 +702,14 @@ describe("Organizer", () => {
       expect(organizer.state).toBe("done");
     });
 
-    it("renames each entry to targetPath/basename", async () => {
+    it("moves each entry to targetPath/basename with the backend, which also handles other volumes", async () => {
       mockExists.mockImplementation(async (p) => String(p).startsWith("/test/"));
       await organizer.moveAll();
-      expect(vi.mocked(rename)).toHaveBeenCalledWith("/test/a.txt", `${TARGET}/a.txt`);
-      expect(vi.mocked(rename)).toHaveBeenCalledWith("/test/b.txt", `${TARGET}/b.txt`);
+      expect(moveFileCalls()).toEqual([
+        { from: "/test/a.txt", to: `${TARGET}/a.txt` },
+        { from: "/test/b.txt", to: `${TARGET}/b.txt` },
+      ]);
+      expect(vi.mocked(rename)).not.toHaveBeenCalled();
       expect(organizer.entries.every((e) => e.status?.ok === true)).toBe(true);
     });
 
@@ -721,14 +725,14 @@ describe("Organizer", () => {
       mockExists.mockResolvedValue(false);
       await organizer.moveAll();
       expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not found" });
-      expect(vi.mocked(rename)).not.toHaveBeenCalled();
+      expect(moveFileCalls()).toEqual([]);
     });
 
     it("marks entry Already exists when target is occupied at move time", async () => {
       mockExists.mockResolvedValue(true); // both oldFullPath and newFullPath exist
       await organizer.moveAll();
       expect(organizer.entries[0].status).toEqual({ ok: false, message: "Already exists" });
-      expect(vi.mocked(rename)).not.toHaveBeenCalled();
+      expect(moveFileCalls()).toEqual([]);
     });
 
     it("marks both entries when two entries share the same basename", async () => {
@@ -739,12 +743,12 @@ describe("Organizer", () => {
       await organizer.moveAll();
       expect(organizer.entries[0].status).toEqual({ ok: false, message: "Name conflict with another entry" });
       expect(organizer.entries[1].status).toEqual({ ok: false, message: "Name conflict with another entry" });
-      expect(vi.mocked(rename)).not.toHaveBeenCalled();
+      expect(moveFileCalls()).toEqual([]);
     });
 
-    it("marks entry with error message when rename throws", async () => {
+    it("marks entry with error message when moving fails", async () => {
       mockExists.mockImplementation(async (p) => String(p).startsWith("/test/"));
-      vi.mocked(rename).mockRejectedValue(new Error("permission denied"));
+      mockInvoke.mockRejectedValue("permission denied");
       await organizer.moveAll();
       expect(organizer.entries[0].status).toEqual({ ok: false, message: "permission denied" });
     });
@@ -761,7 +765,7 @@ describe("Organizer", () => {
       await Promise.resolve();
       expect(organizer.state).toBe("moving");
       await organizer.moveAll();
-      expect(vi.mocked(rename)).not.toHaveBeenCalled();
+      expect(moveFileCalls()).toEqual([]);
       resolveExists(false);
       await first;
       expect(organizer.state).toBe("done");
@@ -773,8 +777,7 @@ describe("Organizer", () => {
       await drainAsync(0);
       mockExists.mockImplementation(async (p) => String(p).startsWith("/test/"));
       await organizer.moveAll();
-      expect(vi.mocked(rename)).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(rename)).toHaveBeenCalledWith("/test/a.txt", `${TARGET}/a.txt`);
+      expect(moveFileCalls()).toEqual([{ from: "/test/a.txt", to: `${TARGET}/a.txt` }]);
       expect(organizer.entries.find((e) => e.path === "sub")?.status).toBeUndefined();
     });
 
@@ -785,7 +788,7 @@ describe("Organizer", () => {
       await drainAsync();
       await organizer.moveAll();
       expect(organizer.state).toBe("idle");
-      expect(vi.mocked(rename)).not.toHaveBeenCalled();
+      expect(moveFileCalls()).toEqual([]);
     });
   });
 
