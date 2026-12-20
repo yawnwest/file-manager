@@ -14,6 +14,7 @@ import {
   tempRenamePath,
 } from "./organizer-rename";
 import type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
+import { createLimiter } from "../utils/limit";
 
 export type { EntryStatus } from "./organizer-types";
 export type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State };
@@ -77,6 +78,11 @@ export class Organizer {
   private _durationLoading = $state(0);
   // Both are replaced on every scan; requests still running from a previous folder write into their own (old) cache
   private _durationRequests = new SvelteMap<string, Promise<string>>();
+  /**
+   * Each length is read by an ffprobe process: with hundreds of videos listed, starting them all at once runs
+   * into the open-files limit, and those lengths would then be missing.
+   */
+  private readonly _probeLimit = createLimiter(4);
   private _durationVersion = $state(0);
   readonly entryCount = $derived(this._entries.length);
   readonly activeCount = $derived(this._entries.filter((e) => !e.ignored).length);
@@ -143,7 +149,8 @@ export class Organizer {
       this._durationLoading += 1;
       let formatted = "";
       try {
-        formatted = formatDuration(await invoke<number>("get_video_duration", { path: fullPath }));
+        const seconds = await this._probeLimit(() => invoke<number>("get_video_duration", { path: fullPath }));
+        formatted = formatDuration(seconds);
       } catch {
         // unknown length: renaming with $<length> skips the entry
       } finally {

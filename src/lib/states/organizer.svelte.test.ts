@@ -355,6 +355,31 @@ describe("Organizer", () => {
     });
   });
 
+  describe("reading video lengths", () => {
+    it("runs only a few ffprobe processes at a time, however many videos are listed", async () => {
+      const names = Array.from({ length: 30 }, (_, i) => `v${i}.mp4`);
+      mockReadDir.mockResolvedValue(names.map(file));
+      let running = 0;
+      let maxRunning = 0;
+      mockInvoke.mockImplementation(async (cmd) => {
+        if (cmd !== "get_video_duration") return undefined;
+        maxRunning = Math.max(maxRunning, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        running--;
+        return 61;
+      });
+      organizer.renameConfig.matchPattern = "(?<stem>[^.]+)";
+      organizer.renameConfig.renamePattern = "$<stem>_$<length>";
+      await triggerScan();
+      await drainAsync(1000);
+
+      expect(maxRunning).toBeGreaterThan(0);
+      expect(maxRunning).toBeLessThanOrEqual(4);
+      expect(organizer.durationLoading).toBe(false);
+      expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "get_video_duration")).toHaveLength(30);
+    });
+  });
+
   describe("orphan filter", () => {
     it("lists nothing while no partner extension is entered", async () => {
       organizer.filters.orphanCheck = { partnerExtensions: [] };
