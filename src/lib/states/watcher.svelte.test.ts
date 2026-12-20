@@ -296,6 +296,18 @@ describe("Watcher", () => {
       expect(watcher.log[0].operation).toBe("fix");
     });
 
+    it("queues a file only once when the startup scan and an event name it differently", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/videos/fix" ? [fileEntry("clip.mp4")] : []));
+      await setPath("/videos"); // the startup scan queues /videos/fix/clip.mp4
+      expect(watcher.log).toHaveLength(1);
+
+      // a late write event for the same file, reported with its canonical path
+      await emit("/videos/fix", "/private/videos/fix/clip.mp4");
+
+      expect(watcher.log).toHaveLength(1);
+      expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "process_video")).toHaveLength(1);
+    });
+
     it("recreates working folders when one is removed from the base folder", async () => {
       await setPath("/videos");
       mockExists.mockResolvedValue(false);

@@ -25,6 +25,15 @@ function normalizePath(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
+/**
+ * Identifies a file by operation folder and name. The startup scan sees the path as typed (/tmp/...), watch
+ * events report it canonically (/private/tmp/...), so full paths cannot be compared. The operation folders are
+ * watched non-recursively, so folder and name are unique.
+ */
+function fileKey(operation: Operation, filename: string): string {
+  return `${operation}/${filename}`;
+}
+
 const VIDEO_EXTENSIONS = new Set([
   "mp4",
   "mkv",
@@ -66,6 +75,7 @@ export class Watcher {
   private _currentJobId: number | null = null;
   private _nextJobId = 0;
   private _queue: LogEntry[] = [];
+  /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
   private _unwatchers: UnwatchFn[] = [];
@@ -221,15 +231,16 @@ export class Watcher {
   private async _onWatchEvent(rawPath: string, operation: Operation, gen: number) {
     if (gen !== this._generation) return;
     const filePath = normalizePath(rawPath);
+    const key = fileKey(operation, filePath.split("/").pop() ?? "");
 
-    const queuedIdx = this._queue.findIndex((e) => e.filePath === filePath);
+    const queuedIdx = this._queue.findIndex((e) => fileKey(e.operation, e.filename) === key);
     if (queuedIdx !== -1) {
       try {
         const info = await stat(filePath);
         if (!info.isFile) throw new Error();
       } catch {
         const [removed] = this._queue.splice(queuedIdx, 1);
-        this._processing.delete(filePath);
+        this._processing.delete(key);
         this.log = this.log.filter((e) => e !== removed);
         return;
       }
@@ -256,10 +267,11 @@ export class Watcher {
   private async _onFileCreated(rawPath: string, operation: Operation, gen: number) {
     if (gen !== this._generation) return;
     const filePath = normalizePath(rawPath);
-    if (this._processing.has(filePath)) return;
-    if (this._waiting.has(filePath)) return;
-
     const filename = filePath.split("/").pop() ?? "";
+    const key = fileKey(operation, filename);
+    if (this._processing.has(key)) return;
+    if (this._waiting.has(key)) return;
+
     if (SYSTEM_FILES.has(filename)) return;
     const ext = filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
     if (!VIDEO_EXTENSIONS.has(ext)) return;
@@ -271,14 +283,14 @@ export class Watcher {
       return;
     }
 
-    this._waiting.add(filePath);
+    this._waiting.add(key);
     try {
       await this._waitUntilStable(filePath);
     } catch {
-      this._waiting.delete(filePath);
+      this._waiting.delete(key);
       return;
     }
-    this._waiting.delete(filePath);
+    this._waiting.delete(key);
 
     if (gen !== this._generation) return;
 
@@ -286,8 +298,9 @@ export class Watcher {
   }
 
   private async _enqueue(filePath: string, filename: string, operation: Operation) {
-    if (this._processing.has(filePath)) return;
-    this._processing.add(filePath);
+    const key = fileKey(operation, filename);
+    if (this._processing.has(key)) return;
+    this._processing.add(key);
 
     this.log.unshift({
       id: this._nextId++,
@@ -329,7 +342,7 @@ export class Watcher {
       entry.status = "error";
       entry.message = errMsg(e);
     } finally {
-      this._processing.delete(entry.filePath);
+      this._processing.delete(fileKey(entry.operation, entry.filename));
       this._currentEntry = null;
       this._currentJobId = null;
     }
@@ -349,17 +362,18 @@ export class Watcher {
 
   async retry(entry: LogEntry) {
     if (entry.status !== "error") return;
-    if (this._processing.has(entry.filePath)) return;
-    this._processing.add(entry.filePath);
+    const key = fileKey(entry.operation, entry.filename);
+    if (this._processing.has(key)) return;
+    this._processing.add(key);
     try {
       const info = await stat(entry.filePath);
       if (!info.isFile) {
-        this._processing.delete(entry.filePath);
+        this._processing.delete(key);
         entry.message = "File no longer exists";
         return;
       }
     } catch {
-      this._processing.delete(entry.filePath);
+      this._processing.delete(key);
       entry.message = "File no longer exists";
       return;
     }

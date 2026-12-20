@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Watcher: a video could be queued twice when the watched path contains a symlink (e.g. `/tmp` on macOS), once under the typed path and once under the real one; the second job then failed. Files are now recognized by operation folder and name.
 - Pasting a path removed every quote character, breaking names such as `Bob's Photos`, and replaced the whole field. Only quotes around the whole pasted path are removed now, and the text is inserted at the cursor like a normal paste.
 - Delete all: when moving to the Trash failed part way, every entry was reported as failed, including those already in the Trash. Each entry now shows whether it was actually moved. Moving to the Trash also no longer blocks the window while it runs.
 - Organizer: Delete all, Rename all and Move all could run on an outdated list when clicked right after a filter change, before the rescan had started, and a rescan during an operation took over its state. The buttons now stay disabled until the rescan has finished, and a rescan waits for a running operation.
