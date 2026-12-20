@@ -145,7 +145,8 @@ async fn detect_video_codec(input: &str) -> Result<String, String> {
 fn rotate_codec_args(codec: &str) -> Vec<&'static str> {
     match codec {
         "h264" => vec!["-c:v:0", "libx264", "-crf:v:0", "18"],
-        "hevc" => vec!["-c:v:0", "libx265", "-crf:v:0", "18"],
+        // hvc1 instead of ffmpeg's default hev1, or QuickTime/Photos refuse MP4/MOV; Matroska ignores the tag
+        "hevc" => vec!["-c:v:0", "libx265", "-crf:v:0", "18", "-tag:v:0", "hvc1"],
         "vp9" => vec!["-c:v:0", "libvpx-vp9", "-crf:v:0", "18", "-b:v:0", "0"],
         "prores" => vec!["-c:v:0", "prores_ks", "-profile:v:0", "3"],
         "mjpeg" => vec!["-c:v:0", "mjpeg", "-q:v:0", "2"],
@@ -463,7 +464,7 @@ mod tests {
         );
         assert_eq!(
             rotate_codec_args("hevc"),
-            vec!["-c:v:0", "libx265", "-crf:v:0", "18"]
+            vec!["-c:v:0", "libx265", "-crf:v:0", "18", "-tag:v:0", "hvc1"]
         );
         assert_eq!(
             rotate_codec_args("vp9"),
@@ -472,6 +473,16 @@ mod tests {
         assert_eq!(
             rotate_codec_args("unknown"),
             vec!["-c:v:0", "libx264", "-crf:v:0", "18"]
+        );
+    }
+
+    #[test]
+    fn rotate_codec_args_tag_hevc_as_hvc1_for_apple_players() {
+        // MP4/MOV get the hev1 tag by default, which QuickTime and Photos refuse to play
+        let args = rotate_codec_args("hevc");
+        assert!(
+            args.windows(2).any(|w| w == ["-tag:v:0", "hvc1"]),
+            "{args:?}"
         );
     }
 
@@ -532,7 +543,9 @@ mod tests {
                 "-c:v:0",
                 "libx265",
                 "-crf:v:0",
-                "18"
+                "18",
+                "-tag:v:0",
+                "hvc1"
             ]
         );
         let right = operation_args("rotate_right", "hevc").unwrap();

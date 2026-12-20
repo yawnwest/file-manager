@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Watcher: rotated HEVC videos (the iPhone default) were written with the `hev1` tag, which QuickTime and Photos refuse to play, after the original had been deleted. They are tagged `hvc1` now.
 - Watcher: when the watched folder itself was named `fix`, `rotate_left` or `rotate_right`, videos placed directly in it were processed and the originals deleted. Each operation folder now has its own watcher, so only videos inside the operation subfolders are processed. Working folders removed while watching are recreated again also when the watched path contains a symlink (e.g. `/tmp` on macOS).
 - Watcher: "Cancel current" (and changing the watched folder) had no effect while a video was still being probed; ffmpeg then ran to the end and deleted the original. Cancelling is now remembered per job, so the video is left untouched whenever it is cancelled before its output is in place.
 - Watcher: fixing or rotating a video kept only one audio and one subtitle track (and dropped MKV attachments such as fonts) before deleting the original. All video, audio and subtitle tracks and attachments are kept now; rotation only re-encodes the first video stream, so embedded cover art is copied unchanged.
