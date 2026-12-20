@@ -716,7 +716,9 @@ describe("Watcher", () => {
         call[1]({ type: "any", paths: ["/test/fix/.a.mp4.fm-part"], attrs: {} } as never);
       }
       await drainAsync();
-      expect(watcher.log).toEqual([]);
+      // listed as moving only: not queued for ffmpeg
+      expect(watcher.log.map((e) => e.status)).toEqual(["moving"]);
+      expect(mockInvoke).not.toHaveBeenCalledWith("process_video", expect.anything());
       finishCopy();
       await moving;
       expect(mockRename).toHaveBeenCalledWith("/test/fix/.a.mp4.fm-part", "/test/fix/a.mp4");
@@ -757,6 +759,50 @@ describe("Watcher", () => {
         ["move_file", { from: "/test/fix/.a.mp4.fm-part", to: "/drop/a.mp4" }],
       ]);
       expect(mockRename).not.toHaveBeenCalled();
+    });
+
+    it("shows a dropped video as moving until it is in the operation folder", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      let finishMove!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishMove = resolve)) : Promise.resolve(undefined),
+      );
+      const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      expect(watcher.log).toMatchObject([
+        { filename: "a.mp4", filePath: "/drop/a.mp4", operation: "fix", status: "moving" },
+      ]);
+
+      finishMove();
+      await moving;
+      // from here on the watcher lists the file itself, once it sees it in the folder
+      expect(watcher.log).toEqual([]);
+    });
+
+    it("takes the moving entry away when the move fails", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd: unknown) => {
+        if (cmd === "move_file") throw "disk full";
+      });
+      await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(watcher.log).toEqual([]);
+    });
+
+    it("keeps moving entries when finished ones are cleared", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>(() => {}) : Promise.resolve(undefined),
+      );
+      void watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      watcher.clearFinished();
+      expect(watcher.log.map((e) => e.status)).toEqual(["moving"]);
     });
 
     it("takes the file name from a Windows path", async () => {

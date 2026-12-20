@@ -14,7 +14,8 @@ export interface LogEntry {
   filename: string;
   filePath: string;
   operation: Operation;
-  status: "queued" | "processing" | "done" | "error";
+  /** moving: a dropped video on its way into the operation folder, still at `filePath` (see moveIntoFolder) */
+  status: "moving" | "queued" | "processing" | "done" | "error";
   message?: string;
 }
 
@@ -509,6 +510,9 @@ export class Watcher {
         if (!(await stat(path)).isFile) throw new Error("Not a file");
         if (await pathExists(target)) throw new Error(`Already exists in ${operation}/`);
         this._moving.add(path);
+        // a move onto another drive is a copy that can take minutes: show it right away
+        const id = this._nextId++;
+        this.log.unshift({ id, filename: name, filePath: path, operation, status: "moving" });
         try {
           // the backend falls back to copy + delete when the target is on another volume
           await invoke("move_file", { from: path, to: partial });
@@ -520,6 +524,8 @@ export class Watcher {
           await rename(partial, target);
         } finally {
           this._moving.delete(path);
+          // from here on the watcher lists the file itself, once it sees it in the operation folder
+          this.log = this.log.filter((e) => e.id !== id);
         }
       } catch (e) {
         failed.push({ path, message: errMsg(e) });
@@ -539,7 +545,7 @@ export class Watcher {
   }
 
   clearFinished() {
-    this.log = this.log.filter((e) => e.status === "queued" || e.status === "processing");
+    this.log = this.log.filter((e) => e.status === "moving" || e.status === "queued" || e.status === "processing");
   }
 
   async retry(entry: LogEntry) {

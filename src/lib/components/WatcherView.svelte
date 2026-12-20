@@ -183,7 +183,9 @@
               <td class="col-filename" title={entry.filePath}>{entry.filename}</td>
               <td class="col-operation">{OPERATION_LABELS[entry.operation] ?? entry.operation}</td>
               <td class="col-status">
-                {#if entry.status === "queued"}
+                {#if entry.status === "moving"}
+                  <span class="status-processing" title="Moving the video into {entry.operation}/">Moving…</span>
+                {:else if entry.status === "queued"}
                   <span class="status-queued">Queued</span>
                 {:else if entry.status === "processing"}
                   <span class="status-processing">Processing…</span>

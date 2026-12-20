@@ -54,6 +54,14 @@ export class ChipDrop {
     this.dragging = false;
     this.dropTarget = null;
     if (!operation) return;
+    if (event.paths.length === 0) {
+      // the Finder passes a file reference, which macOS cannot turn into a path for a file that is gone by then
+      await this._deps.report(
+        "File not found",
+        "The dropped file could not be found. It may have been moved or deleted already.",
+      );
+      return;
+    }
     const failed = await this._deps.move(event.paths, operation);
     if (failed.length === 0) return;
     const { title, text } = failedMovesReport(failed);

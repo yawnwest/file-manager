@@ -61,6 +61,17 @@ describe("ChipDrop", () => {
     expect(drop.dragging).toBe(false);
   });
 
+  it("reports a drop whose files macOS could not find", async () => {
+    // the Finder passes a file reference; for a file that is gone by then, Tauri gets no path at all
+    const { deps, drop } = setup();
+    await drop.handle({ type: "drop", paths: [], position: at(150) });
+    expect(deps.move).not.toHaveBeenCalled();
+    expect(deps.report).toHaveBeenCalledWith(
+      "File not found",
+      "The dropped file could not be found. It may have been moved or deleted already.",
+    );
+  });
+
   it("reports the files that were not moved", async () => {
     const { deps, drop } = setup([{ path: "/drop/notes.txt", message: "Not a video" }]);
     await drop.handle({ type: "drop", paths: ["/drop/notes.txt"], position: at(50) });
