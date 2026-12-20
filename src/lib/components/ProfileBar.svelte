@@ -3,42 +3,28 @@
   import { onMount } from "svelte";
   import type { Organizer } from "../states/organizer.svelte";
   import {
-    normalizeProfileName,
     PROFILE_SECTIONS,
     profileNameError,
     profileSections,
-    relevantSections,
-    sameSettings,
     SECTION_LABELS,
     type ProfileSection,
   } from "../states/organizer-profiles";
-  import { entryLabel, ProfileStore, type ProfileEntry } from "../states/profiles.svelte";
-  import { errMsg } from "../utils/errors";
+  import { ProfileSelection } from "../states/profile-selection.svelte";
+  import { entryLabel, type ProfileEntry } from "../states/profiles.svelte";
   import Icon from "./Icon.svelte";
 
   let { organizer }: { organizer: Organizer } = $props();
 
-  const store = new ProfileStore();
-
-  /** File name of the profile loaded last, "" for none */
-  let selected = $state("");
-  let busy = $state(false);
-  let error = $state("");
+  // The organizer is created once per view and never swapped
+  // svelte-ignore state_referenced_locally
+  const profiles = new ProfileSelection(organizer, (message, title) => confirm(message, { title, kind: "warning" }));
 
   let saveAsOpen = $state(false);
   let newName = $state("");
   let newSections = $state<Record<ProfileSection, boolean>>(allSections(true));
   let nameInput = $state<HTMLInputElement>();
 
-  const selectedEntry = $derived(selected ? store.find(selected) : undefined);
-  const selectedProfile = $derived(selectedEntry?.profile ?? undefined);
-  const dirty = $derived(
-    selectedProfile ? !sameSettings(organizer.toProfile("", profileSections(selectedProfile)), selectedProfile) : false,
-  );
-  const disabled = $derived(organizer.isExecuting || busy);
-  /** Sections that matter for the chosen action; the others cannot be saved */
-  const relevant = $derived(relevantSections(organizer.action));
-  const chosenSections = $derived(relevant.filter((s) => newSections[s]));
+  const chosenSections = $derived(profiles.relevant.filter((s) => newSections[s]));
   const newNameError = $derived(profileNameError(newName));
 
   function allSections(on: boolean): Record<ProfileSection, boolean> {
@@ -51,87 +37,20 @@
     return `${entry.profile.name} — ${sections.join(" · ")}`;
   }
 
-  async function run(task: () => Promise<void>) {
-    busy = true;
-    error = "";
-    try {
-      await task();
-    } catch (e) {
-      error = errMsg(e);
-    } finally {
-      busy = false;
-    }
-  }
-
   onMount(() => {
-    void run(() => store.refresh());
+    void profiles.refresh();
   });
 
-  function select(fileName: string) {
-    error = "";
-    const profile = fileName ? store.find(fileName)?.profile : undefined;
-    if (profile) organizer.applyProfile(profile);
-    selected = profile ? fileName : "";
-  }
-
-  function revert() {
-    error = "";
-    if (selectedProfile) organizer.applyProfile(selectedProfile);
-  }
-
-  function save() {
-    const entry = selectedEntry;
-    if (!entry?.profile) return;
-    const profile = organizer.toProfile(entry.profile.name, profileSections(entry.profile));
-    void run(async () => {
-      const ok = await confirm(`Overwrite the profile "${entryLabel(entry)}" with the current settings?`, {
-        title: "Save profile",
-        kind: "warning",
-      });
-      if (!ok) return;
-      await store.save(profile, entry.fileName);
-    });
-  }
-
   function openSaveAs() {
-    error = "";
-    newName = selectedProfile?.name ?? "";
+    newName = profiles.selectedProfile?.name ?? "";
     newSections = allSections(true);
     saveAsOpen = true;
     requestAnimationFrame(() => nameInput?.select());
   }
 
-  function saveAs(event: SubmitEvent) {
+  async function saveAs(event: SubmitEvent) {
     event.preventDefault();
-    if (newNameError || chosenSections.length === 0) return;
-    const name = normalizeProfileName(newName);
-    const profile = organizer.toProfile(name, chosenSections);
-    void run(async () => {
-      const existing = store.conflict(name);
-      if (existing) {
-        const ok = await confirm(`Replace the profile "${entryLabel(existing)}"?`, {
-          title: "Profile exists",
-          kind: "warning",
-        });
-        if (!ok) return;
-      }
-      selected = await store.save(profile, existing?.fileName);
-      saveAsOpen = false;
-    });
-  }
-
-  function deleteSelected() {
-    const entry = selectedEntry;
-    if (!entry) return;
-    void run(async () => {
-      const ok = await confirm(`Delete the profile "${entryLabel(entry)}"?`, {
-        title: "Delete profile",
-        kind: "warning",
-      });
-      if (!ok) return;
-      await store.delete(entry.fileName);
-      selected = "";
-    });
+    if (await profiles.saveAs(newName, chosenSections)) saveAsOpen = false;
   }
 </script>
 
@@ -140,29 +59,29 @@
     <label for="profile-select" class="profile-label">Profile</label>
     <select
       id="profile-select"
-      value={selectedEntry?.fileName ?? ""}
-      onchange={(e) => select(e.currentTarget.value)}
-      {disabled}
+      value={profiles.selectedEntry?.fileName ?? ""}
+      onchange={(e) => profiles.select(e.currentTarget.value)}
+      disabled={profiles.disabled}
     >
       <option value="">— None —</option>
-      {#each store.entries as entry (entry.fileName)}
+      {#each profiles.store.entries as entry (entry.fileName)}
         <option value={entry.fileName} disabled={!entry.profile} title={entry.error || undefined}>
           {optionLabel(entry)}
         </option>
       {/each}
     </select>
     <span
-      class={["dirty", { changed: dirty }]}
-      title={dirty ? "Changed since the profile was loaded or saved" : "No unsaved changes"}
-      aria-label={dirty ? "Unsaved changes" : undefined}
-      aria-hidden={dirty ? undefined : "true"}
+      class={["dirty", { changed: profiles.dirty }]}
+      title={profiles.dirty ? "Changed since the profile was loaded or saved" : "No unsaved changes"}
+      aria-label={profiles.dirty ? "Unsaved changes" : undefined}
+      aria-hidden={profiles.dirty ? undefined : "true"}
     >
       ●
     </span>
     <button
       class="icon-btn"
-      onclick={revert}
-      disabled={disabled || !selectedProfile || !dirty}
+      onclick={() => profiles.revert()}
+      disabled={profiles.disabled || !profiles.selectedProfile || !profiles.dirty}
       title="Revert to the saved profile"
       aria-label="Revert to the saved profile"
     >
@@ -170,8 +89,8 @@
     </button>
     <button
       class="icon-btn"
-      onclick={save}
-      disabled={disabled || !selectedProfile || !dirty}
+      onclick={() => profiles.save()}
+      disabled={profiles.disabled || !profiles.selectedProfile || !profiles.dirty}
       title="Save profile"
       aria-label="Save profile"
     >
@@ -180,7 +99,7 @@
     <button
       class="icon-btn"
       onclick={openSaveAs}
-      disabled={disabled || saveAsOpen}
+      disabled={profiles.disabled || saveAsOpen}
       title="Save as new profile …"
       aria-label="Save as new profile"
     >
@@ -188,8 +107,8 @@
     </button>
     <button
       class="icon-btn btn-danger"
-      onclick={deleteSelected}
-      disabled={disabled || !selectedEntry}
+      onclick={() => profiles.delete()}
+      disabled={profiles.disabled || !profiles.selectedEntry}
       title="Delete profile"
       aria-label="Delete profile"
     >
@@ -207,13 +126,13 @@
           bind:value={newName}
           maxlength={120}
           placeholder="Profile name"
-          {disabled}
+          disabled={profiles.disabled}
         />
       </div>
       <div class="profile-row">
         <span>Save</span>
         {#each PROFILE_SECTIONS as section (section)}
-          {const isRelevant = $derived(relevant.includes(section))}
+          {const isRelevant = $derived(profiles.relevant.includes(section))}
           <label
             class={["section", { irrelevant: !isRelevant }]}
             title={isRelevant ? undefined : `Not used by the ${organizer.action} action`}
@@ -222,20 +141,22 @@
               type="checkbox"
               checked={isRelevant && newSections[section]}
               onchange={(e) => (newSections[section] = e.currentTarget.checked)}
-              disabled={disabled || !isRelevant}
+              disabled={profiles.disabled || !isRelevant}
             />
             {SECTION_LABELS[section]}
           </label>
         {/each}
         <span class="spacer"></span>
-        <button type="button" onclick={() => (saveAsOpen = false)} disabled={busy}>Cancel</button>
-        <button type="submit" disabled={disabled || !!newNameError || chosenSections.length === 0}>Save</button>
+        <button type="button" onclick={() => (saveAsOpen = false)} disabled={profiles.busy}>Cancel</button>
+        <button type="submit" disabled={profiles.disabled || !!newNameError || chosenSections.length === 0}>
+          Save
+        </button>
       </div>
     </form>
   {/if}
 
-  {#if error}
-    <p class="error" aria-live="polite">{error}</p>
+  {#if profiles.error}
+    <p class="error" aria-live="polite">{profiles.error}</p>
   {/if}
 </section>
 
