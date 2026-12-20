@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
-import type { UnwatchFn } from "@tauri-apps/plugin-fs";
-import { SYSTEM_FILES } from "../constants";
+import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
+import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export type Operation = "rotate_left" | "rotate_right" | "fix";
 
@@ -17,38 +17,42 @@ export interface LogEntry {
 }
 
 export const SUBFOLDERS: Operation[] = ["rotate_left", "rotate_right", "fix"];
+/** ffmpeg writes here first; named for the app so that clearing it never hits a user's own tmp folder */
+const TMP_DIR = ".fm-tmp";
+/** Warning of `process_video` (watcher.rs) when the input was replaced or changed during processing */
+const INPUT_CHANGED = "Input changed during processing, not deleted";
+const WORK_FOLDERS: string[] = [...SUBFOLDERS, "output", TMP_DIR];
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
-const DEBOUNCE_MS = 300;
-const VIDEO_EXTENSIONS = new Set([
-  "mp4",
-  "mkv",
-  "avi",
-  "mov",
-  "wmv",
-  "flv",
-  "webm",
-  "m4v",
-  "mpeg",
-  "mpg",
-  "ts",
-  "mts",
-  "m2ts",
-  "3gp",
-  "ogv",
-]);
+/**
+ * Identifies a file by operation folder and name. The startup scan sees the path as typed (/tmp/...), watch
+ * events report it canonically (/private/tmp/...), so full paths cannot be compared. The operation folders are
+ * watched non-recursively, so folder and name are unique.
+ */
+function fileKey(operation: Operation, filename: string): string {
+  return `${operation}/${filename}`;
+}
+
+/**
+ * Whether an event may mean that an entry was created, removed or renamed. Access and content or metadata
+ * changes (e.g. a folder's mtime when files inside change) cannot, and must not rescan an operation folder:
+ * that would queue the videos that failed again and again.
+ */
+function mayReplaceEntry(type: WatchEventKind): boolean {
+  if (typeof type === "string") return true;
+  if ("access" in type) return false;
+  if ("modify" in type) return type.modify.kind !== "data" && type.modify.kind !== "metadata";
+  return true;
+}
 
 export class Watcher {
-  private _path = $state("");
-  get path() {
-    return this._path;
-  }
-  set path(v: string) {
-    this._path = v.replace(/\/+$/, "");
-  }
+  /** The folder field's text as typed (a bound input must get back exactly what it set) */
+  path = $state("");
+  /** `path` without trailing slashes: the folder the operations work in */
+  readonly dir = $derived(this.path.replace(/\/+$/, ""));
   private _pathError = $state("");
   readonly pathIsValid = $derived(!this._pathError);
   ffmpegError = $state("");
@@ -57,19 +61,22 @@ export class Watcher {
 
   log: LogEntry[] = $state([]);
 
-  private get _basePath(): string {
-    return normalizePath(this.path);
-  }
-
   private _nextId = 0;
   private _running = false;
   private _currentEntry: LogEntry | null = null;
-  private _cancellingEntry: LogEntry | null = null;
+  /**
+   * Backend job id of the running `process_video` call, still being requested while it is a pending promise.
+   * The backend hands out the ids, so they never repeat while the app runs, not even after a reload of the
+   * window, which restarts this class while jobs of the previous page may still run.
+   */
+  private _currentJobId: Promise<number> | null = null;
   private _queue: LogEntry[] = [];
+  /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
-  private _unwatch: UnwatchFn | null = null;
-  private _debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private _unwatchBase: UnwatchFn | null = null;
+  private _unwatchOps = new SvelteMap<Operation, UnwatchFn>();
+  /** The applied folder; `path` is only the input text until `apply()` takes it over. */
   private _activePath = "";
   private _generation = 0;
 
@@ -80,20 +87,19 @@ export class Watcher {
   }
 
   constructor() {
-    this.cleanup = $effect.root(() => {
-      $effect(() => {
-        void this.path;
-        this._onPathChange();
-      });
-      return () => {
-        this._stopWatching();
-      };
-    });
+    this.cleanup = () => {
+      this._generation++;
+      this._stopWatching();
+    };
   }
 
-  private _onPathChange() {
-    if (this._debounceTimer) clearTimeout(this._debounceTimer);
-    this._debounceTimer = setTimeout(() => void this._applyPathChange().catch(() => {}), DEBOUNCE_MS);
+  /**
+   * Starts watching the folder in `path` (or stops, when it is empty). Called on an explicit action only (Enter,
+   * leaving the field, the Open dialog): watching creates working folders, so every intermediate path the user
+   * types must not be watched.
+   */
+  async apply() {
+    await this._applyPathChange().catch(() => {});
   }
 
   private async _applyPathChange() {
@@ -107,35 +113,37 @@ export class Watcher {
     this._waiting.clear();
     this.ffmpegError = "";
 
-    if (!this.path) {
+    const path = this.dir;
+    if (!path) {
       this._pathError = "";
       return;
     }
 
     try {
-      const info = await stat(this.path);
+      const info = await stat(path);
       if (gen !== this._generation) return;
       if (!info.isDirectory) {
         this._pathError = "Path is not a directory";
         return;
       }
       this._pathError = "";
-      await this._startWatching(gen);
+      await this._startWatching(path, gen);
     } catch (e) {
       if (gen !== this._generation) return;
       this._pathError = errMsg(e);
     }
   }
 
+  /** Empties the app's own working folder; never touches folders the app did not create. */
   private async _clearTmp(basePath: string) {
-    const tmpDir = `${basePath}/tmp`;
+    const tmpDir = `${basePath}/${TMP_DIR}`;
     if (!(await exists(tmpDir))) return;
     const entries = await readDir(tmpDir);
     const activeTmpName = this._currentEntry ? `${this._currentEntry.operation}_${this._currentEntry.filename}` : null;
     await Promise.allSettled(entries.filter((e) => e.name !== activeTmpName).map((e) => remove(`${tmpDir}/${e.name}`)));
   }
 
-  private async _startWatching(gen: number) {
+  private async _startWatching(path: string, gen: number) {
     try {
       await invoke("check_ffmpeg");
     } catch (e) {
@@ -146,51 +154,79 @@ export class Watcher {
     if (gen !== this._generation) return;
     this.ffmpegError = "";
 
+    const base = normalizePath(path);
+    this._activePath = base;
+
     await this._ensureSubfolders();
     if (gen !== this._generation) return;
 
-    await this._clearTmp(this._basePath);
+    await this._clearTmp(base);
     if (gen !== this._generation) return;
 
-    const base = this._basePath;
-    this._activePath = base;
-    const watchPaths = [base, ...SUBFOLDERS.map((op) => `${base}/${op}`)];
-
     for (const op of SUBFOLDERS) {
-      const entries = await readDir(`${base}/${op}`);
+      await this._scanOperation(base, op, gen);
       if (gen !== this._generation) return;
-      for (const entry of entries) {
-        void this._onFileCreated(`${base}/${op}/${entry.name}`, gen).catch(() => {});
-      }
     }
 
-    this._unwatch = await watch(watchPaths, (event) => {
-      for (const filePath of event.paths) {
-        void this._onWatchEvent(filePath, gen).catch(() => {});
+    // Event paths are canonical (e.g. /private/tmp for /tmp), so they are never compared with `base`.
+    const unwatchBase = await watch(base, (event) => {
+      if (!mayReplaceEntry(event.type)) return;
+      for (const rawPath of event.paths) {
+        void this._onBaseEvent(rawPath, gen).catch(() => {});
       }
     });
-
     if (gen !== this._generation) {
-      this._unwatch();
-      this._unwatch = null;
+      unwatchBase();
       return;
     }
+    this._unwatchBase = unwatchBase;
+    await Promise.all(SUBFOLDERS.map((op) => this._watchOperation(base, op, gen)));
+    if (gen !== this._generation) return;
     this._watching = true;
   }
 
-  private _stopWatching() {
-    if (this._unwatch) {
-      this._unwatch();
-      this._unwatch = null;
+  private async _scanOperation(base: string, op: Operation, gen: number) {
+    const entries = await readDir(`${base}/${op}`);
+    if (gen !== this._generation) return;
+    for (const entry of entries) {
+      void this._onFileCreated(`${base}/${op}/${entry.name}`, op, gen).catch(() => {});
     }
+  }
+
+  /**
+   * One watcher per operation folder: the operation comes from the folder being watched, not from the event
+   * path's parent name, so a video dropped into a base folder that is itself named "fix" is ignored. Replaces
+   * the folder's previous watcher, which (on Linux and Windows) stays on a folder that was deleted or moved away.
+   */
+  private async _watchOperation(base: string, op: Operation, gen: number) {
+    const unwatch = await watch(`${base}/${op}`, (event) => {
+      for (const rawPath of event.paths) {
+        void this._onWatchEvent(rawPath, op, gen).catch(() => {});
+      }
+    });
+    if (gen !== this._generation) {
+      unwatch();
+      return;
+    }
+    // the old watcher stops only now, so no event falls between the two
+    this._unwatchOps.get(op)?.();
+    this._unwatchOps.set(op, unwatch);
+  }
+
+  private _stopWatching() {
+    this._unwatchBase?.();
+    this._unwatchBase = null;
+    for (const unwatch of this._unwatchOps.values()) unwatch();
+    this._unwatchOps.clear();
     this._watching = false;
     if (this._activePath) void this._clearTmp(this._activePath).catch(() => {});
     this._activePath = "";
   }
 
   private async _ensureSubfolders() {
-    const base = this._basePath;
-    for (const folder of [...SUBFOLDERS, "output", "tmp"]) {
+    const base = this._activePath;
+    if (!base) return;
+    for (const folder of WORK_FOLDERS) {
       const folderPath = `${base}/${folder}`;
       if (!(await exists(folderPath))) {
         await mkdir(folderPath, { recursive: true });
@@ -198,61 +234,73 @@ export class Watcher {
     }
   }
 
-  private async _onWatchEvent(rawPath: string, gen: number) {
+  /**
+   * Recreates the working folders when one of them is removed or renamed. An operation folder that was
+   * recreated, or replaced by one moved in, is watched again and scanned for the videos already in it.
+   */
+  private async _onBaseEvent(rawPath: string, gen: number) {
+    if (gen !== this._generation) return;
+    const name = normalizePath(rawPath).split("/").pop() ?? "";
+    if (!WORK_FOLDERS.includes(name)) return;
+    await this._ensureSubfolders();
+    const op = SUBFOLDERS.find((o) => o === name);
+    const base = this._activePath;
+    if (!op || !base || gen !== this._generation) return;
+    await this._watchOperation(base, op, gen);
+    await this._scanOperation(base, op, gen);
+  }
+
+  private async _onWatchEvent(rawPath: string, operation: Operation, gen: number) {
     if (gen !== this._generation) return;
     const filePath = normalizePath(rawPath);
-    const base = this._basePath;
-    const knownFolders = [...SUBFOLDERS, "output", "tmp"];
-    if (knownFolders.some((f) => filePath === `${base}/${f}`)) {
-      await this._ensureSubfolders();
-      return;
-    }
+    const key = fileKey(operation, filePath.split("/").pop() ?? "");
 
-    const queuedIdx = this._queue.findIndex((e) => e.filePath === filePath);
+    const queuedIdx = this._queue.findIndex((e) => fileKey(e.operation, e.filename) === key);
     if (queuedIdx !== -1) {
       try {
         const info = await stat(filePath);
         if (!info.isFile) throw new Error();
       } catch {
         const [removed] = this._queue.splice(queuedIdx, 1);
-        this._processing.delete(filePath);
+        this._processing.delete(key);
         this.log = this.log.filter((e) => e !== removed);
         return;
       }
     }
-    void this._onFileCreated(filePath, gen).catch(() => {});
+    void this._onFileCreated(filePath, operation, gen).catch(() => {});
   }
 
+  /**
+   * Waits until neither size nor modification time change between polls. Size alone is not enough: downloaders
+   * that preallocate the file set its final size first and fill it in afterwards.
+   */
   private async _waitUntilStable(filePath: string): Promise<void> {
     let stableCount = 0;
-    let lastSize = -1;
+    let last = "";
     while (stableCount < 2) {
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
       const info = await stat(filePath);
       if (!info.isFile) throw new Error("Not a file");
-      if (info.size === lastSize) {
+      const current = `${info.size}:${info.mtime?.getTime() ?? ""}`;
+      if (current === last) {
         stableCount++;
       } else {
         stableCount = 0;
-        lastSize = info.size;
+        last = current;
       }
     }
   }
 
-  private async _onFileCreated(rawPath: string, gen: number) {
+  private async _onFileCreated(rawPath: string, operation: Operation, gen: number) {
     if (gen !== this._generation) return;
     const filePath = normalizePath(rawPath);
-    if (this._processing.has(filePath)) return;
-    if (this._waiting.has(filePath)) return;
+    const filename = filePath.split("/").pop() ?? "";
+    const key = fileKey(operation, filename);
+    if (this._processing.has(key)) return;
+    if (this._waiting.has(key)) return;
 
-    const parts = filePath.split("/");
-    const filename = parts[parts.length - 1];
-    const folder = parts[parts.length - 2] as Operation;
-
-    if (!SUBFOLDERS.includes(folder)) return;
     if (SYSTEM_FILES.has(filename)) return;
-    const ext = filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
-    if (!VIDEO_EXTENSIONS.has(ext)) return;
+    if (!isVideoPath(filename)) return;
 
     try {
       const info = await stat(filePath);
@@ -261,23 +309,24 @@ export class Watcher {
       return;
     }
 
-    this._waiting.add(filePath);
+    this._waiting.add(key);
     try {
       await this._waitUntilStable(filePath);
     } catch {
-      this._waiting.delete(filePath);
+      this._waiting.delete(key);
       return;
     }
-    this._waiting.delete(filePath);
+    this._waiting.delete(key);
 
     if (gen !== this._generation) return;
 
-    await this._enqueue(filePath, filename, folder);
+    await this._enqueue(filePath, filename, operation);
   }
 
   private async _enqueue(filePath: string, filename: string, operation: Operation) {
-    if (this._processing.has(filePath)) return;
-    this._processing.add(filePath);
+    const key = fileKey(operation, filename);
+    if (this._processing.has(key)) return;
+    this._processing.add(key);
 
     this.log.unshift({
       id: this._nextId++,
@@ -301,38 +350,47 @@ export class Watcher {
     }
     this._running = true;
     this._currentEntry = entry;
+    const jobId = invoke<number>("new_video_job");
+    this._currentJobId = jobId;
     entry.status = "processing";
 
+    const gen = this._generation;
+    let requeue = false;
     try {
       const base = this._activePath;
       const warning = await invoke<string | null>("process_video", {
+        jobId: await jobId,
         input: entry.filePath,
         operation: entry.operation,
-        tmpDir: `${base}/tmp`,
+        tmpDir: `${base}/${TMP_DIR}`,
         outputDir: `${base}/output`,
       });
       entry.status = "done";
       if (warning) entry.message = warning;
+      requeue = warning === INPUT_CHANGED;
     } catch (e) {
       entry.status = "error";
-      entry.message = this._cancellingEntry === entry ? "Cancelled" : errMsg(e);
-      this._cancellingEntry = null;
+      entry.message = errMsg(e);
     } finally {
-      this._processing.delete(entry.filePath);
+      // After a folder change the guard keys belong to the new folder's files (the same name may be queued there)
+      if (gen === this._generation) this._processing.delete(fileKey(entry.operation, entry.filename));
       this._currentEntry = null;
+      this._currentJobId = null;
     }
+    // A new file took the input's place while it was processed; the backend kept it, so it still needs processing.
+    if (requeue) void this._onFileCreated(entry.filePath, entry.operation, gen).catch(() => {});
 
     void this._runNext().catch(() => {});
   }
 
   async cancelCurrent() {
-    if (!this._running || !this._currentEntry) return;
-    this._cancellingEntry = this._currentEntry;
-    try {
-      await invoke("cancel_video");
-    } catch {
-      this._cancellingEntry = null;
-    }
+    const job = this._currentJobId;
+    if (!this._running || job === null) return;
+    const jobId = await job.catch(() => null);
+    if (jobId === null) return;
+    // The backend remembers the cancel even before process_video or ffmpeg runs and then rejects process_video
+    // with "Cancelled"
+    await invoke("cancel_video", { jobId }).catch(() => {});
   }
 
   clearFinished() {
@@ -341,17 +399,18 @@ export class Watcher {
 
   async retry(entry: LogEntry) {
     if (entry.status !== "error") return;
-    if (this._processing.has(entry.filePath)) return;
-    this._processing.add(entry.filePath);
+    const key = fileKey(entry.operation, entry.filename);
+    if (this._processing.has(key)) return;
+    this._processing.add(key);
     try {
       const info = await stat(entry.filePath);
       if (!info.isFile) {
-        this._processing.delete(entry.filePath);
+        this._processing.delete(key);
         entry.message = "File no longer exists";
         return;
       }
     } catch {
-      this._processing.delete(entry.filePath);
+      this._processing.delete(key);
       entry.message = "File no longer exists";
       return;
     }

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { isVideoPath } from "../constants";
-import { applyRename, computeNewName } from "./organizer-rename";
+import {
+  applyRename,
+  computeNewName,
+  formatDuration,
+  groupByDepthDeepestFirst,
+  sourcesNeedingTempName,
+  tempRenamePath,
+} from "./organizer-rename";
 import type { Entry } from "./organizer-types";
 
 function entry(path: string, isFile = true): Entry {
@@ -107,6 +114,37 @@ describe("applyRename", () => {
   });
 });
 
+describe("applyRename edge cases", () => {
+  it("replaces path separators from the pattern, so a rename never moves the entry", () => {
+    expect(applyRename("a.jpg", true, /(?<s>a)/, "x/$<s>\\y")).toBe("x_a_y.jpg");
+  });
+
+  it("returns null instead of an empty name, which would leave only the extension (a hidden file)", () => {
+    expect(applyRename("b.jpg", true, /.*/, "")).toBeNull();
+    expect(applyRename("b.jpg", true, /(?<x>a)?b/, "$<x>")).toBeNull();
+    expect(applyRename("dir", false, /.*/, "")).toBeNull();
+  });
+
+  it("returns null for the special names . and ..", () => {
+    expect(applyRename("dir", false, /.*/, ".")).toBeNull();
+    expect(applyRename("dir", false, /.*/, "..")).toBeNull();
+  });
+});
+
+describe("formatDuration", () => {
+  it("formats as hh-mm-ss", () => expect(formatDuration(3723)).toBe("01-02-03"));
+
+  it("rounds to whole seconds and carries over", () => {
+    expect(formatDuration(59.4)).toBe("00-00-59");
+    expect(formatDuration(59.6)).toBe("00-01-00");
+    expect(formatDuration(3599.6)).toBe("01-00-00");
+  });
+
+  it("keeps hours beyond 99", () => expect(formatDuration(360000)).toBe("100-00-00"));
+
+  it("treats negative values as zero", () => expect(formatDuration(-3)).toBe("00-00-00"));
+});
+
 describe("computeNewName", () => {
   it("returns null when regex is null", () => {
     expect(computeNewName(entry("/some/file.txt"), null, "$<name>")).toBeNull();
@@ -138,5 +176,57 @@ describe("computeNewName", () => {
     expect(computeNewName(entry("/a/b/clip.mov"), regex, "$<stem>_$<length>", "01-02-03")).toBe(
       "clip_[[01-02-03]].mov",
     );
+  });
+});
+
+describe("sourcesNeedingTempName", () => {
+  it("returns nothing when no target is another rename's source", () => {
+    expect(
+      sourcesNeedingTempName([
+        ["/a", "/x"],
+        ["/b", "/y"],
+      ]),
+    ).toEqual(new Set());
+  });
+
+  it("parks both sides of a swap", () => {
+    expect(
+      sourcesNeedingTempName([
+        ["/x-y", "/y-x"],
+        ["/y-x", "/x-y"],
+      ]),
+    ).toEqual(new Set(["/x-y", "/y-x"]));
+  });
+
+  it("parks a source whose name only changes in letter case", () => {
+    expect(sourcesNeedingTempName([["/dir/photo.JPG", "/dir/Photo.JPG"]])).toEqual(new Set(["/dir/photo.JPG"]));
+  });
+
+  it("parks only the source that a chain moves onto", () => {
+    expect(
+      sourcesNeedingTempName([
+        ["/a", "/b"],
+        ["/b", "/c"],
+      ]),
+    ).toEqual(new Set(["/b"]));
+  });
+});
+
+describe("tempRenamePath", () => {
+  it("keeps the directory and makes each name unique", () => {
+    const first = tempRenamePath("/dir/a.txt");
+    expect(first).toMatch(/^\/dir\/a\.txt\.fm-renaming-[0-9a-f]{8}$/);
+    expect(tempRenamePath("/dir/a.txt")).not.toBe(first);
+  });
+});
+
+describe("groupByDepthDeepestFirst", () => {
+  it("returns the deepest level first and keeps order within a level", () => {
+    const paths = ["a", "a/b", "c", "a/b/x", "a/d"];
+    expect(groupByDepthDeepestFirst(paths, (p) => p)).toEqual([["a/b/x"], ["a/b", "a/d"], ["a", "c"]]);
+  });
+
+  it("returns no levels for no items", () => {
+    expect(groupByDepthDeepestFirst([], (p: string) => p)).toEqual([]);
   });
 });

@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { globToRegex, isOrphan, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
+import {
+  compileGlob,
+  isEmptyAfterDeletion,
+  isOrphan,
+  isOrphanFile,
+  matchesFilters,
+  normalizeOrphanBase,
+} from "./organizer-filters";
 import type { FilterConfig } from "./organizer-types";
 
 function compiled(includes: string[], excludes: string[]) {
   return {
-    include: includes.map(globToRegex).filter((r) => r !== null) as RegExp[],
-    exclude: excludes.map(globToRegex).filter((r) => r !== null) as RegExp[],
+    include: includes.map(compileGlob),
+    exclude: excludes.map(compileGlob),
   };
 }
 
@@ -22,11 +29,11 @@ function filters(overrides: Partial<FilterConfig> = {}): FilterConfig {
 }
 
 function matches(pattern: string, path: string): boolean {
-  const r = globToRegex(pattern);
+  const r = compileGlob(pattern);
   return r !== null && r.test(path);
 }
 
-describe("globToRegex", () => {
+describe("compileGlob", () => {
   describe("no slash → filename match anywhere", () => {
     it("matches exact name at root", () => expect(matches(".husky", ".husky")).toBe(true));
     it("matches exact name in subdir", () => expect(matches(".husky", "a/.husky")).toBe(true));
@@ -81,6 +88,39 @@ describe("globToRegex", () => {
     it("**/*.ts matches at root", () => expect(matches("**/*.ts", "foo.ts")).toBe(true));
   });
 
+  describe("special characters", () => {
+    it("? matches exactly one character", () => {
+      expect(compileGlob("a?c")!.test("abc")).toBe(true);
+      expect(compileGlob("a?c")!.test("ac")).toBe(false);
+      expect(compileGlob("a?c")!.test("a/c")).toBe(false);
+    });
+
+    it("treats regex characters in names literally", () => {
+      for (const name of ["file (1).txt", "[draft].md", "a+b", "{x}", "$HOME", "a|b", "^x"]) {
+        expect(compileGlob(name)!.test(name), name).toBe(true);
+      }
+      expect(compileGlob("file (1).txt")!.test("file 1.txt")).toBe(false);
+      expect(compileGlob("a.b")!.test("axb")).toBe(false);
+    });
+
+    it("**/ in the middle matches zero or more folders", () => {
+      expect(compileGlob("a/**/b")!.test("a/b")).toBe(true);
+      expect(compileGlob("a/**/b")!.test("a/x/y/b")).toBe(true);
+      expect(compileGlob("a/**/b")!.test("a/xb")).toBe(false);
+    });
+  });
+
+  describe("speed", () => {
+    it("stays fast for globs with many wildcards (no catastrophic backtracking)", () => {
+      const name = "a".repeat(60);
+      for (const glob of ["*a*a*a*a*a*a*b", "**/*a*a*a*a*a*a*b", "*a*a*a*a*a*a*b/**"]) {
+        const started = performance.now();
+        expect(compileGlob(glob)!.test(name)).toBe(false);
+        expect(performance.now() - started, glob).toBeLessThan(50);
+      }
+    });
+  });
+
   describe("trailing slash stripped", () => {
     it(".husky/ same as .husky", () => expect(matches(".husky/", ".husky")).toBe(true));
     it("src/ same as src", () => expect(matches("src/", "a/src")).toBe(true));
@@ -107,7 +147,8 @@ describe("isOrphan", () => {
 
   it("returns true when sibling set is empty", () => expect(isOrphan(new Set(), ["jpg"])).toBe(true));
 
-  it("returns true when partner list is empty", () => expect(isOrphan(new Set(["raf", "jpg"]), [])).toBe(true));
+  it("returns false when partner list is empty (nothing is an orphan yet)", () =>
+    expect(isOrphan(new Set(["raf"]), [])).toBe(false));
 
   it("first partner match is sufficient (no false negative)", () =>
     expect(isOrphan(new Set(["raf", "mov"]), ["jpg", "mov"])).toBe(false));
@@ -124,47 +165,69 @@ describe("isOrphan", () => {
 describe("normalizeOrphanBase", () => {
   it("replaces _o with _: img_o1234 → img_1234", () => expect(normalizeOrphanBase("img_o1234")).toBe("img_1234"));
   it("no _o present → unchanged", () => expect(normalizeOrphanBase("img_1234")).toBe("img_1234"));
-  it("_o at end → trailing underscore (no real partner would match)", () =>
-    expect(normalizeOrphanBase("img_1234_o")).toBe("img_1234_"));
-  it("only the first _o is replaced", () => expect(normalizeOrphanBase("img_o1234_o")).toBe("img_1234_o"));
+  it("_o at end → unchanged", () => expect(normalizeOrphanBase("img_1234_o")).toBe("img_1234_o"));
+  it("only the first _o before a digit is replaced", () =>
+    expect(normalizeOrphanBase("img_o1234_o5")).toBe("img_1234_o5"));
   it("uppercase _O is not replaced — expects pre-lowercased input", () =>
     expect(normalizeOrphanBase("IMG_O1234")).toBe("IMG_O1234"));
-  it("_o mid-word is also replaced (known limitation: not restricted to iPhone _O prefix)", () =>
-    expect(normalizeOrphanBase("yellow_oak")).toBe("yellow_ak"));
+  it("_o starting a word is not replaced", () => {
+    expect(normalizeOrphanBase("yellow_oak")).toBe("yellow_oak");
+    expect(normalizeOrphanBase("photo_of_cat")).toBe("photo_of_cat");
+  });
+  it("finds the camera prefix after a word that starts with _o", () =>
+    expect(normalizeOrphanBase("trip_old_o0042")).toBe("trip_old_0042"));
 });
 
-describe("orphan check with _o normalization (as used in _scanDir)", () => {
-  function check(base: string, siblingMap: Map<string, Set<string>>, partners: string[]): boolean {
-    const normSiblings = siblingMap.get(normalizeOrphanBase(base));
-    return !normSiblings || isOrphan(normSiblings, partners);
-  }
+describe("isOrphanFile", () => {
+  const check = isOrphanFile;
+
+  it("is never an orphan without partner extensions, even when no sibling base exists", () =>
+    expect(check("img_o1234", "aae", new Map([["img_o1234", new Set(["aae"])]]), [])).toBe(false));
+
+  it("photo_of_cat.raf is NOT orphan when photo_of_cat.jpg exists", () => {
+    const map = new Map([["photo_of_cat", new Set(["raf", "jpg"])]]);
+    expect(check("photo_of_cat", "raf", map, ["jpg"])).toBe(false);
+  });
 
   it("IMG_O1234.AAE is NOT orphan when IMG_1234.JPG exists", () => {
     const map = new Map([
       ["img_o1234", new Set(["aae"])],
       ["img_1234", new Set(["jpg"])],
     ]);
-    expect(check("img_o1234", map, ["jpg", "heic"])).toBe(false);
+    expect(check("img_o1234", "aae", map, ["jpg", "heic"])).toBe(false);
   });
 
   it("IMG_O1234.AAE IS orphan when no non-_O JPG exists", () => {
     const map = new Map([["img_o1234", new Set(["aae"])]]);
-    expect(check("img_o1234", map, ["jpg", "heic"])).toBe(true);
+    expect(check("img_o1234", "aae", map, ["jpg", "heic"])).toBe(true);
   });
 
   it("IMG_O1234.AAE IS orphan when only IMG_O1234.JPG exists (same _O partner does not count)", () => {
     const map = new Map([["img_o1234", new Set(["aae", "jpg"])]]);
-    expect(check("img_o1234", map, ["jpg", "heic"])).toBe(true);
+    expect(check("img_o1234", "aae", map, ["jpg", "heic"])).toBe(true);
   });
 
   it("IMG_1234.RAF without _o: has JPG partner → not orphan", () => {
     const map = new Map([["img_1234", new Set(["raf", "jpg"])]]);
-    expect(check("img_1234", map, ["jpg", "heic"])).toBe(false);
+    expect(check("img_1234", "raf", map, ["jpg", "heic"])).toBe(false);
+  });
+
+  it("only maps _O for AAE sidecars: scan_o1.tif is NOT orphan when scan_o1.jpg exists", () => {
+    const map = new Map([["scan_o1", new Set(["tif", "jpg"])]]);
+    expect(check("scan_o1", "tif", map, ["jpg"])).toBe(false);
+  });
+
+  it("scan_o1.tif IS orphan when only scan_1.jpg exists", () => {
+    const map = new Map([
+      ["scan_o1", new Set(["tif"])],
+      ["scan_1", new Set(["jpg"])],
+    ]);
+    expect(check("scan_o1", "tif", map, ["jpg"])).toBe(true);
   });
 
   it("IMG_1234.RAF without _o: no JPG partner → orphan", () => {
     const map = new Map([["img_1234", new Set(["raf"])]]);
-    expect(check("img_1234", map, ["jpg", "heic"])).toBe(true);
+    expect(check("img_1234", "raf", map, ["jpg", "heic"])).toBe(true);
   });
 });
 
@@ -261,4 +324,18 @@ describe("matchesFilters", () => {
         matchesFilters(".DS_Store", true, filters({ excludeSystemFiles: true }), compiled(["*.DS_Store"], [])),
       ).toBe(false));
   });
+});
+
+describe("isEmptyAfterDeletion", () => {
+  it("is true when every child is deleted too", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", "b"], new Set(["dir/a.txt", "dir/b"]))).toBe(true));
+
+  it("ignores system files", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", ".DS_Store"], new Set(["dir/a.txt"]))).toBe(true));
+
+  it("is false when a child stays", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", "keep.txt"], new Set(["dir/a.txt"]))).toBe(false));
+
+  it("only counts children of this folder", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt"], new Set(["other/a.txt", "dir/sub/a.txt"]))).toBe(false));
 });

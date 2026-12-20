@@ -50,13 +50,11 @@ export function applyRename(
   }
   newStem = newStem.replace(/[/\\]/g, "_").replace(/\0/g, "");
 
-  if (isFile) {
-    if (ext && newStem.endsWith(ext)) {
-      return newStem;
-    }
-    return newStem + ext;
-  }
-  return newStem;
+  const newName = isFile && !(ext && newStem.endsWith(ext)) ? newStem + ext : newStem;
+  // An empty pattern result would leave only the extension (a hidden file) or no name at all; . and .. are no
+  // names either. Such entries are treated like ones the pattern does not match.
+  if (newName === ext || newName === "." || newName === "..") return null;
+  return newName;
 }
 
 /**
@@ -75,4 +73,42 @@ export function computeNewName(
   const filename = entry.path.split("/").pop();
   if (!filename) return null;
   return applyRename(filename, entry.isFile, regex, renamePattern, duration);
+}
+
+/**
+ * Returns the sources that must be moved to a temporary name before any rename runs:
+ * - another rename targets their current path (swaps and chains such as `a → b, b → c`); renaming them
+ *   directly in order would overwrite a file that has not been moved yet;
+ * - only the letter case changes (`photo.JPG → Photo.JPG`); on case-insensitive file systems (macOS,
+ *   Windows) the target "exists" as the file itself until it is moved away.
+ */
+export function sourcesNeedingTempName(renames: Iterable<readonly [source: string, target: string]>): Set<string> {
+  const list = [...renames];
+  const targets = new Set(list.map(([, target]) => target));
+  const isCaseOnly = (source: string, target: string) => source.toLowerCase() === target.toLowerCase();
+  return new Set(
+    list
+      .filter(([source, target]) => source !== target && (targets.has(source) || isCaseOnly(source, target)))
+      .map(([source]) => source),
+  );
+}
+
+/** A unique sibling path to park `path` under while a swap or chain rename is in progress. */
+export function tempRenamePath(path: string): string {
+  return `${path}.fm-renaming-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/**
+ * Groups items by the depth of their relative path (number of `/`), deepest level first, keeping the
+ * original order within a level.
+ */
+export function groupByDepthDeepestFirst<T>(items: readonly T[], pathOf: (item: T) => string): T[][] {
+  const byDepth = new Map<number, T[]>();
+  for (const item of items) {
+    const depth = pathOf(item).split("/").length - 1;
+    const level = byDepth.get(depth);
+    if (level) level.push(item);
+    else byDepth.set(depth, [item]);
+  }
+  return [...byDepth].sort(([a], [b]) => b - a).map(([, level]) => level);
 }

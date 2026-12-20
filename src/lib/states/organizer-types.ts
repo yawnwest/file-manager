@@ -6,6 +6,8 @@ export interface Entry {
   path: string;
   isFile: boolean;
   ignored: boolean;
+  /** Folder (recursive scan) holding something an exclude pattern hides: trashing it would take that along */
+  containsExcluded?: boolean;
   status?: EntryStatus;
 }
 

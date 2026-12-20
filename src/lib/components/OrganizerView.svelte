@@ -62,7 +62,7 @@
   let writeTagsResult = $state<{ written: number; unchanged: number; deleted: number } | null>(null);
 
   $effect(() => {
-    void organizer.path;
+    void organizer.dir;
     writeTagsResult = null;
   });
 
@@ -71,7 +71,7 @@
     writeTagsResult = null;
     try {
       writeTagsResult = await invoke("write_tagged_files", {
-        dir: organizer.path,
+        dir: organizer.dir,
         recursive: organizer.scanConfig.recursive,
       });
     } finally {
@@ -118,7 +118,7 @@
     bind:action
     {organizer}
     disabled={organizer.isExecuting}
-    disabledExecute={organizer.state !== "idle"}
+    disabledExecute={!organizer.canExecute}
     onDeleteAll={deleteAll}
     onMoveAll={moveAll}
     onRenameAll={renameAll}

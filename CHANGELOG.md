@@ -4,11 +4,43 @@
 
 ### Changed
 
+- Watcher: watching starts only when you press Enter, leave the folder field or pick a folder in the Open dialog, no longer at every pause while typing. ffmpeg works in its own `.fm-tmp` folder; a `tmp` folder is never cleared any more (one left over from earlier versions can be deleted by hand).
+- Watcher: ffmpeg is no longer stopped after a fixed 30 minutes, so long rotations (e.g. 4K) can finish. It is only stopped when it reports no progress for 5 minutes.
+- Watcher: also processes `.asf`, `.m2v`, `.mp4v` and `.ogg` videos; it now uses the same list of video types as the organizer.
+- Delete all, Rename all and Move all stay disabled after a filter change until the rescan has finished, and a rescan waits for a running operation.
+- Write tagged-files.txt (macOS) reads Finder tags directly from the files instead of through Spotlight. It now also works on drives without a Spotlight index (where it used to delete every `tagged-files.txt`) and picks up tags that are not indexed yet.
 - Updated frontend and backend dependencies; resolves all known `pnpm audit` advisories in the dev toolchain.
 - Rust backend moved to edition 2024.
 - Migrated components to current Svelte 5 syntax (class objects/arrays, attachments, `$derived` declarations).
 - CI: actions pinned to commit SHAs, Node version pinned via `.node-version`, added `cargo audit`, unified Linux build packages between CI and release.
 - Git hooks: Lefthook replaces husky and lint-staged; the pre-commit hook no longer stages unrelated changes in `src-tauri/`.
+
+### Fixed
+
+- Rename: renaming an entry to another entry's current name (swaps such as `x-y` ↔ `y-x`, or chains) overwrote and lost a file. Affected files are now parked under a temporary name first and moved back if their rename fails.
+- Rename: changing only the letter case (`photo.JPG` → `Photo.JPG`) failed with "Already exists" on macOS and Windows.
+- Rename: when a folder and entries inside it were renamed together, every entry inside it failed. Entries are now renamed from the deepest level up.
+- Rename: a pattern that results in an empty name renamed files to just their extension (e.g. `.jpg`), which hides them. Such entries are now left alone.
+- Rename with `$<length>`: a length from the previously scanned folder could end up in a name, and with many videos some lengths went missing (too many ffprobe processes at once), so Rename all skipped those videos silently.
+- Delete all: a listed folder went to the Trash as a whole, taking along entries inside it that were marked as ignored or hidden by an Exclude pattern. Such a folder is now kept ("Contains ignored entries" / "Contains excluded entries") and its listed contents are trashed one by one.
+- Delete all with "Is empty" and Recursive refused a folder that only held empty entries with "Not empty". It now goes to the Trash together with its contents.
+- Delete all: when moving to the Trash failed part way, every entry was reported as failed, including those already in the Trash. Moving to the Trash also no longer blocks the window.
+- Delete all (macOS): symlinks could not be moved to the Trash at all. The link's target is never touched.
+- Move to another drive or partition failed with "Cross-device link". Files are now copied and the original is removed once the copy is complete, keeping permissions, times and, on macOS, Finder tags, other extended attributes and the creation date; an existing file at the target is never overwritten.
+- Organizer: symlinks to files were handled as folders, and broken symlinks were reported as "Not found" by every operation. Both now count as files; links to folders still count as folders and are not scanned into.
+- Orphan filter: "Only orphans" listed every file until partner extensions were entered, so Delete all could trash the whole folder; nothing is listed now until an extension is entered, which may also be written with a leading dot (`.jpg`). Files with `_o` in their name (e.g. `photo_of_cat.raf`, `scan_o1.tif`) were listed as orphans next to their partner; the camera naming `IMG_O1234` is now only applied to `.AAE` sidecars.
+- Include/Exclude patterns with many `*` (e.g. `*a*a*a*a*a*b`) could freeze the app for seconds on every scan.
+- Folder fields: typing a path was impossible, every `/` disappeared as soon as it was typed. Pasting a path removed every quote character (breaking names such as `Bob's Photos`) and replaced the whole field instead of inserting at the cursor.
+- Watcher: fixing or rotating a video kept only one audio and one subtitle track and dropped MKV attachments such as fonts before deleting the original. All tracks and attachments are kept now; rotation only re-encodes the first video stream.
+- Watcher: a video could be deleted without being processed, or processed while still incomplete: when it was replaced by a file of the same name during processing, or when a downloader wrote it with its final size set up front (aria2, torrent clients). The input is now only deleted if it is still the file that was processed, and a file must keep its size and modification time before it is queued.
+- Watcher: when the watched folder itself was named `fix`, `rotate_left` or `rotate_right`, videos placed directly in it were processed and the originals deleted.
+- Watcher: a processed video could replace a file that was put into `output/` under the same name while ffmpeg was running.
+- Watcher: "Cancel current" (and changing the watched folder) was ignored while a video was still being probed, and after a reload of the window a cancel could hit the wrong video or stop the next one right away.
+- Watcher: a video could be queued twice (when the watched path contains a symlink such as `/tmp` on macOS, or when the folder was changed while a video of the same name was being processed); the second run then failed.
+- Watcher (Linux, Windows): after an operation folder was deleted or moved away, videos dropped into the recreated folder were never processed.
+- Watcher: rotated HEVC videos (the iPhone default) were tagged `hev1`, which QuickTime and Photos refuse to play; they are tagged `hvc1` now. Rotating WebM videos encoded as VP8 or AV1 always failed.
+- Watcher: "fix" did not regenerate missing timestamps (`-fflags +genpts` had no effect as an output option).
+- Windows: every ffmpeg and ffprobe run briefly opened a console window.
 
 ## [0.7.0] - 2026-10-17
 

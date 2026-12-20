@@ -1,12 +1,21 @@
 import { isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
-import { exists, readDir, rename, stat } from "@tauri-apps/plugin-fs";
+import { pathExists } from "../utils/fs";
+import { readDir, rename, stat } from "@tauri-apps/plugin-fs";
+import type { DirEntry } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import safeRegex from "safe-regex2";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { globToRegex, isEntryEmpty, isOrphan, matchesFilters, normalizeOrphanBase } from "./organizer-filters";
-import { computeNewName, formatDuration } from "./organizer-rename";
+import { compileGlob, isEmptyAfterDeletion, isEntryEmpty, isOrphanFile, matchesFilters } from "./organizer-filters";
+import {
+  computeNewName,
+  formatDuration,
+  groupByDepthDeepestFirst,
+  sourcesNeedingTempName,
+  tempRenamePath,
+} from "./organizer-rename";
 import type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
+import { createLimiter } from "../utils/limit";
 
 export type { EntryStatus } from "./organizer-types";
 export type { Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State };
@@ -20,13 +29,10 @@ function lowerSplit(name: string): [base: string, ext: string] {
 
 export class Organizer {
   // --- Path ---
-  private _path = $state("");
-  get path() {
-    return this._path;
-  }
-  set path(v: string) {
-    this._path = v.replace(/\/+$/, "");
-  }
+  /** The folder field's text as typed (a bound input must get back exactly what it set) */
+  path = $state("");
+  /** `path` without trailing slashes: the folder the operations work in */
+  readonly dir = $derived(this.path.replace(/\/+$/, ""));
   private _pathError = $state("");
   readonly pathIsValid = $derived(!this._pathError);
 
@@ -71,7 +77,13 @@ export class Organizer {
   private _entries: Entry[] = $state([]);
   private _durationCache = $state(new SvelteMap<string, string>());
   private _durationLoading = $state(0);
+  // Both are replaced on every scan; requests still running from a previous folder write into their own (old) cache
   private _durationRequests = new SvelteMap<string, Promise<string>>();
+  /**
+   * Each length is read by an ffprobe process: with hundreds of videos listed, starting them all at once runs
+   * into the open-files limit, and those lengths would then be missing.
+   */
+  private readonly _probeLimit = createLimiter(4);
   private _durationVersion = $state(0);
   readonly entryCount = $derived(this._entries.length);
   readonly activeCount = $derived(this._entries.filter((e) => !e.ignored).length);
@@ -91,16 +103,18 @@ export class Organizer {
 
   // --- Internal timers & request tracking ---
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A rescan is scheduled (debounce) but has not started: the listed entries may be outdated. */
+  private _scanPending = $state(false);
   private moveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private requestId = 0;
 
   // --- Derived scan inputs ---
   private readonly _compiledPatterns = $derived({
-    include: this.filters.includePatterns.map(globToRegex).filter((r) => r !== null),
-    exclude: this.filters.excludePatterns.map(globToRegex).filter((r) => r !== null),
+    include: this.filters.includePatterns.map(compileGlob),
+    exclude: this.filters.excludePatterns.map(compileGlob),
   });
   private readonly _scanConfig = $derived({
-    path: this.path,
+    path: this.dir,
     includePatterns: this.filters.includePatterns.join("\0"),
     excludePatterns: this.filters.excludePatterns.join("\0"),
     excludeFiles: this.filters.excludeFiles,
@@ -126,29 +140,30 @@ export class Organizer {
     if (existing !== undefined) return existing;
     if (!this._isVideoEntry(entry)) return "";
 
-    if (this._durationRequests.has(entry.path)) {
-      return this._durationRequests.get(entry.path)!;
-    }
+    const requests = this._durationRequests;
+    const pending = requests.get(entry.path);
+    if (pending) return pending;
 
+    const cache = this._durationCache;
+    const fullPath = `${this.dir}/${entry.path}`;
     const promise = (async () => {
       this._durationLoading += 1;
+      let formatted = "";
       try {
-        const seconds = await invoke<number>("get_video_duration", { path: `${this.path}/${entry.path}` });
-        const formatted = formatDuration(seconds);
-        this._durationCache.set(entry.path, formatted);
-        this._durationVersion += 1;
-        return formatted;
+        const seconds = await this._probeLimit(() => invoke<number>("get_video_duration", { path: fullPath }));
+        formatted = formatDuration(seconds);
       } catch {
-        this._durationCache.set(entry.path, "");
-        this._durationVersion += 1;
-        return "";
+        // unknown length: renaming with $<length> skips the entry
       } finally {
         this._durationLoading = Math.max(0, this._durationLoading - 1);
-        this._durationRequests.delete(entry.path);
+        requests.delete(entry.path);
       }
+      cache.set(entry.path, formatted);
+      if (cache === this._durationCache) this._durationVersion += 1;
+      return formatted;
     })();
 
-    this._durationRequests.set(entry.path, promise);
+    requests.set(entry.path, promise);
     return promise;
   }
 
@@ -200,6 +215,16 @@ export class Organizer {
     return this._state === "deleting" || this._state === "renaming" || this._state === "moving";
   }
 
+  /** Operations may only run on a settled list: no scan running or scheduled, no other operation. */
+  get canExecute() {
+    return this._state === "idle" && !this._scanPending;
+  }
+
+  /** Same as `canExecute`, but also after an operation finished ("done"). */
+  private get _settled() {
+    return (this._state === "idle" || this._state === "done") && !this._scanPending;
+  }
+
   // --- Constructor ---
 
   constructor() {
@@ -232,23 +257,37 @@ export class Organizer {
   }
 
   async deleteAll() {
-    if (this.isExecuting) return;
+    if (!this._settled) return;
     this._state = "deleting";
     try {
       const eligibleEntries: Entry[] = [];
+      const eligiblePaths = new SvelteSet<string>();
+      const ignoredPaths = this._entries.filter((e) => e.ignored).map((e) => e.path);
+      // Reverse order visits the contents of a folder before the folder itself
       for (const entry of [...this._entries].reverse()) {
         if (entry.ignored) continue;
-        const fullPath = `${this.path}/${entry.path}`;
+        const fullPath = `${this.dir}/${entry.path}`;
         try {
-          if (!(await exists(fullPath))) {
+          if (!(await pathExists(fullPath))) {
             entry.status = { ok: false, message: "Not found" };
             continue;
           }
-          if (this.filters.isEmpty && !(await isEntryEmpty(fullPath, entry.isFile))) {
+          // Trashing the folder would take the ignored entry with it; its other entries are trashed one by one
+          if (!entry.isFile && ignoredPaths.some((p) => p.startsWith(`${entry.path}/`))) {
+            entry.status = { ok: false, message: "Contains ignored entries" };
+            continue;
+          }
+          // Same for entries the exclude patterns hide from the list
+          if (entry.containsExcluded) {
+            entry.status = { ok: false, message: "Contains excluded entries" };
+            continue;
+          }
+          if (this.filters.isEmpty && !(await this._isEmptyOrWillBe(entry, fullPath, eligiblePaths))) {
             entry.status = { ok: false, message: "Not empty" };
             continue;
           }
           eligibleEntries.push(entry);
+          eligiblePaths.add(entry.path);
         } catch (e) {
           entry.status = { ok: false, message: errMsg(e) };
         }
@@ -262,15 +301,20 @@ export class Organizer {
               return entry.path.startsWith(`${other.path}/`);
             }),
         )
-        .map((entry) => `${this.path}/${entry.path}`);
+        .map((entry) => `${this.dir}/${entry.path}`);
       if (paths.length === 0) return;
 
       try {
         await invoke("move_to_trash", { paths });
         for (const entry of eligibleEntries) entry.status = { ok: true };
       } catch (e) {
+        // The Trash reports one error for the whole batch, possibly after moving some of it:
+        // whatever is gone from its place was trashed
         const message = errMsg(e);
-        for (const entry of eligibleEntries) entry.status = { ok: false, message };
+        for (const entry of eligibleEntries) {
+          const stillThere = await pathExists(`${this.dir}/${entry.path}`).catch(() => true);
+          entry.status = stillThere ? { ok: false, message } : { ok: true };
+        }
       }
     } finally {
       this._state = "done";
@@ -278,7 +322,7 @@ export class Organizer {
   }
 
   async renameAll() {
-    if (this.isExecuting || this.durationLoading) return;
+    if (!this._settled || this.durationLoading) return;
     this._state = "renaming";
     try {
       const needsDuration = this.renameConfig.renamePattern.includes("$<length>");
@@ -303,8 +347,8 @@ export class Organizer {
         const newName = computeNewName(entry, this._renameRegex, this.renameConfig.renamePattern, duration);
         if (newName === null) continue;
         const dir = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/") + 1) : "";
-        const newFullPath = `${this.path}/${dir}${newName}`;
-        if (newFullPath !== `${this.path}/${entry.path}`) newPaths.set(entry, newFullPath);
+        const newFullPath = `${this.dir}/${dir}${newName}`;
+        if (newFullPath !== `${this.dir}/${entry.path}`) newPaths.set(entry, newFullPath);
       }
 
       const targetMap = new SvelteMap<string, Entry>();
@@ -317,24 +361,11 @@ export class Organizer {
         }
       }
 
-      const sourcePaths = new SvelteSet([...newPaths.keys()].map((e) => `${this.path}/${e.path}`));
-      for (const [entry, newFullPath] of newPaths) {
-        if (entry.status) continue;
-        const oldFullPath = `${this.path}/${entry.path}`;
-        try {
-          if (!(await exists(oldFullPath))) {
-            entry.status = { ok: false, message: "Not found" };
-            continue;
-          }
-          if (!sourcePaths.has(newFullPath) && (await exists(newFullPath))) {
-            entry.status = { ok: false, message: "Already exists" };
-            continue;
-          }
-          await rename(oldFullPath, newFullPath);
-          entry.status = { ok: true };
-        } catch (e) {
-          entry.status = { ok: false, message: errMsg(e) };
-        }
+      const pending = [...newPaths].filter(([entry]) => !entry.status);
+      // Deepest entries first: renaming a folder before its contents would leave their old paths dangling.
+      // A target always lies in its source's folder, so swaps and chains stay within one level.
+      for (const level of groupByDepthDeepestFirst(pending, ([entry]) => entry.path)) {
+        await this._renameLevel(level);
       }
     } finally {
       this._state = "done";
@@ -342,7 +373,7 @@ export class Organizer {
   }
 
   async moveAll() {
-    if (this.isExecuting) return;
+    if (!this._settled) return;
     if (!this.moveTargetIsValid) return;
     this._state = "moving";
     try {
@@ -373,17 +404,18 @@ export class Organizer {
 
       for (const [newFullPath, entry] of targetMap) {
         if (entry.status) continue;
-        const oldFullPath = `${this.path}/${entry.path}`;
+        const oldFullPath = `${this.dir}/${entry.path}`;
         try {
-          if (!(await exists(oldFullPath))) {
+          if (!(await pathExists(oldFullPath))) {
             entry.status = { ok: false, message: "Not found" };
             continue;
           }
-          if (await exists(newFullPath)) {
+          if (await pathExists(newFullPath)) {
             entry.status = { ok: false, message: "Already exists" };
             continue;
           }
-          await rename(oldFullPath, newFullPath);
+          // the backend falls back to copy + delete when the target is on another volume
+          await invoke("move_file", { from: oldFullPath, to: newFullPath });
           entry.status = { ok: true };
         } catch (e) {
           entry.status = { ok: false, message: errMsg(e) };
@@ -395,6 +427,95 @@ export class Organizer {
   }
 
   // --- Private methods ---
+
+  /** Renames entries of one folder depth in two phases, parking sources that another entry targets. */
+  private async _renameLevel(pending: [Entry, string][]) {
+    const needsTemp = sourcesNeedingTempName(pending.map(([entry, target]) => [`${this.dir}/${entry.path}`, target]));
+
+    // Phase 1: check sources and park the ones another entry wants to take over (swaps, chains).
+    const currentPaths = new SvelteMap<Entry, string>();
+    for (const [entry] of pending) {
+      const oldFullPath = `${this.dir}/${entry.path}`;
+      try {
+        if (!(await pathExists(oldFullPath))) {
+          entry.status = { ok: false, message: "Not found" };
+          continue;
+        }
+        if (needsTemp.has(oldFullPath)) {
+          const tempPath = tempRenamePath(oldFullPath);
+          await rename(oldFullPath, tempPath);
+          currentPaths.set(entry, tempPath);
+        } else {
+          currentPaths.set(entry, oldFullPath);
+        }
+      } catch (e) {
+        entry.status = { ok: false, message: errMsg(e) };
+      }
+    }
+
+    // Phase 2: every target that belonged to a parked source is free now, so any existing target is a real clash.
+    for (const [entry, newFullPath] of pending) {
+      const currentPath = currentPaths.get(entry);
+      if (currentPath === undefined) continue;
+      const oldFullPath = `${this.dir}/${entry.path}`;
+      try {
+        if (await pathExists(newFullPath)) {
+          entry.status = { ok: false, message: "Already exists" };
+        } else {
+          await rename(currentPath, newFullPath);
+          entry.status = { ok: true };
+          continue;
+        }
+      } catch (e) {
+        entry.status = { ok: false, message: errMsg(e) };
+      }
+      if (currentPath !== oldFullPath) {
+        await this._restoreParked(entry, currentPath, oldFullPath);
+      }
+    }
+  }
+
+  /**
+   * Like the scan's "Is empty" check: a folder also counts as empty when everything left in it is about to be
+   * deleted, so a folder holding only empty files goes to the Trash together with them.
+   */
+  private async _isEmptyOrWillBe(entry: Entry, fullPath: string, eligiblePaths: ReadonlySet<string>) {
+    if (await isEntryEmpty(fullPath, entry.isFile)) return true;
+    if (entry.isFile) return false;
+    const children = await readDir(fullPath);
+    return isEmptyAfterDeletion(
+      entry.path,
+      children.map((c) => c.name),
+      eligiblePaths,
+    );
+  }
+
+  /**
+   * readDir does not follow symlinks, so a link is neither file nor directory. A link to a folder counts as a
+   * folder (and is never scanned into); any other link, also a dangling one, counts as a file: deleting, moving
+   * and renaming act on the link itself.
+   */
+  private async _resolveSymlink(entry: DirEntry, dirPath: string): Promise<DirEntry> {
+    if (!entry.isSymlink) return entry;
+    const target = await stat(`${dirPath}/${entry.name}`).catch(() => null);
+    const isDirectory = target?.isDirectory ?? false;
+    return { ...entry, isFile: !isDirectory, isDirectory };
+  }
+
+  /** Moves a file parked under a temporary name back to its original path after its rename failed. */
+  private async _restoreParked(entry: Entry, tempPath: string, oldFullPath: string) {
+    const reason = entry.status && !entry.status.ok ? entry.status.message : "Rename failed";
+    try {
+      if (!(await pathExists(oldFullPath))) {
+        await rename(tempPath, oldFullPath);
+        return;
+      }
+    } catch {
+      // fall through and report where the file was left
+    }
+    const tempName = tempPath.slice(tempPath.lastIndexOf("/") + 1);
+    entry.status = { ok: false, message: `${reason}; left as ${tempName}` };
+  }
 
   private _compareEntryPaths(a: string, b: string): number {
     return a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
@@ -428,19 +549,24 @@ export class Organizer {
       this.debounceTimer = null;
     }
 
-    if (!this.path) {
+    if (!this.dir) {
       this.requestId++;
+      this._scanPending = false;
       this._entries = [];
-      this._state = "idle";
+      if (!this.isExecuting) this._state = "idle";
       return;
     }
 
-    const currentId = ++this.requestId;
-    this.debounceTimer = setTimeout(() => void this._runScan(currentId), DEBOUNCE_MS);
+    this._scheduleScan(++this.requestId);
+  }
+
+  private _scheduleScan(requestId: number) {
+    this._scanPending = true;
+    this.debounceTimer = setTimeout(() => void this._runScan(requestId), DEBOUNCE_MS);
   }
 
   private async _preloadDurations() {
-    if (!this.path) return;
+    if (!this.dir) return;
     if (!this.renameConfig.renamePattern.includes("$<length>")) return;
     await Promise.all(
       this._entries
@@ -450,11 +576,20 @@ export class Organizer {
   }
 
   private async _runScan(currentId: number) {
+    this.debounceTimer = null;
+    if (currentId !== this.requestId) return;
+    // A scan replaces the entries and resets the state: wait until the running operation has finished
+    if (this.isExecuting) {
+      this._scheduleScan(currentId);
+      return;
+    }
+    this._scanPending = false;
     this._state = "scanning";
     this._durationCache = new SvelteMap();
+    this._durationRequests = new SvelteMap();
 
     try {
-      const info = await stat(this.path);
+      const info = await stat(this.dir);
       if (!info.isDirectory) {
         if (currentId !== this.requestId) return;
         this._pathError = "Path is not a directory";
@@ -487,17 +622,19 @@ export class Organizer {
     requestId: number,
     result: Entry[],
     rootResult: Entry[] = result,
+    found = { excluded: false },
   ): Promise<boolean> {
     if (requestId !== this.requestId) return false;
 
-    const fullPath = relPath ? `${this.path}/${relPath}` : this.path;
-    let realEntries: Awaited<ReturnType<typeof readDir>>;
+    const fullPath = relPath ? `${this.dir}/${relPath}` : this.dir;
+    let realEntries: DirEntry[];
     try {
       realEntries = await readDir(fullPath);
     } catch (e) {
       if (!relPath) throw e;
       return false;
     }
+    realEntries = await Promise.all(realEntries.map((e) => this._resolveSymlink(e, fullPath)));
 
     let siblingMap: SvelteMap<string, SvelteSet<string>> | undefined;
     if (this.filters.orphanCheck) {
@@ -522,16 +659,18 @@ export class Organizer {
       const entryRelPath = relPath ? `${relPath}/${entry.name}` : entry.name;
       const isSystem = SYSTEM_FILES.has(entry.name);
       let entryWillBeDeleted = false;
+      if (this._compiledPatterns.exclude.some((r) => r.test(entryRelPath))) found.excluded = true;
 
       if (!entry.isFile) {
         const subResult: Entry[] = [];
         let childrenWouldBeEmpty = false;
+        const below = { excluded: false };
 
         if (this.scanConfig.recursive && !entry.isSymlink) {
           const childrenExcluded = this._compiledPatterns.exclude.some((r) => r.test(entryRelPath));
           if (!childrenExcluded) {
             try {
-              childrenWouldBeEmpty = await this._scanDir(entryRelPath, requestId, subResult, rootResult);
+              childrenWouldBeEmpty = await this._scanDir(entryRelPath, requestId, subResult, rootResult, below);
             } catch {
               childrenWouldBeEmpty = false;
             }
@@ -542,25 +681,27 @@ export class Organizer {
         if (matchesFilters(entryRelPath, false, this.filters, this._compiledPatterns)) {
           let passes = !this.filters.isEmpty;
           if (!passes) {
-            const currentlyEmpty = await isEntryEmpty(`${this.path}/${entryRelPath}`, false).catch(() => false);
+            const currentlyEmpty = await isEntryEmpty(`${this.dir}/${entryRelPath}`, false).catch(() => false);
             passes = currentlyEmpty || childrenWouldBeEmpty;
           }
           if (passes) {
-            result.push({ path: entryRelPath, isFile: false, ignored: false });
+            const dir: Entry = { path: entryRelPath, isFile: false, ignored: false };
+            if (below.excluded) dir.containsExcluded = true;
+            result.push(dir);
             entryWillBeDeleted = true;
           }
         }
+        if (below.excluded) found.excluded = true;
 
         result.push(...subResult);
       } else {
         if (matchesFilters(entryRelPath, true, this.filters, this._compiledPatterns)) {
-          if (!this.filters.isEmpty || (await isEntryEmpty(`${this.path}/${entryRelPath}`, true).catch(() => false))) {
+          if (!this.filters.isEmpty || (await isEntryEmpty(`${this.dir}/${entryRelPath}`, true).catch(() => false))) {
             let passesOrphanCheck = true;
             if (siblingMap) {
-              const [base] = lowerSplit(entry.name ?? "");
-              // _O/_o prefix (IMG_O1234) maps to the main file base (IMG_1234); only non-_O partners count
-              const normSiblings = siblingMap.get(normalizeOrphanBase(base));
-              passesOrphanCheck = !normSiblings || isOrphan(normSiblings, this.filters.orphanCheck!.partnerExtensions);
+              const [base, ext] = lowerSplit(entry.name ?? "");
+              // a camera sidecar IMG_O1234.AAE belongs to IMG_1234; only non-_O partners count for it
+              passesOrphanCheck = isOrphanFile(base, ext, siblingMap, this.filters.orphanCheck!.partnerExtensions);
             }
             if (passesOrphanCheck) {
               result.push({ path: entryRelPath, isFile: true, ignored: false });
