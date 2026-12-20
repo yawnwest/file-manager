@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-import { exists, mkdir, readDir, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import { Watcher } from "./watcher.svelte";
 
@@ -62,7 +62,7 @@ describe("Watcher", () => {
 
   async function setPath(path = "/test") {
     watcher.path = path;
-    await tick();
+    await watcher.apply();
     await drainAsync();
   }
 
@@ -138,6 +138,35 @@ describe("Watcher", () => {
 
       await setPath("");
       expect(watcher.ffmpegError).toBe("");
+    });
+  });
+
+  describe("applying the path", () => {
+    it("does not touch a typed path until it is applied", async () => {
+      watcher.path = "/Users";
+      await tick();
+      await drainAsync();
+
+      expect(vi.mocked(mkdir)).not.toHaveBeenCalled();
+      expect(mockInvoke).not.toHaveBeenCalledWith("check_ffmpeg");
+      expect(watcher.watching).toBe(false);
+    });
+
+    it("never clears a tmp folder the app did not create", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/tmp" ? [fileEntry("notes.txt")] : []));
+      await setPath("/test");
+
+      expect(watcher.watching).toBe(true);
+      expect(vi.mocked(remove)).not.toHaveBeenCalled();
+    });
+
+    it("hands ffmpeg its own working folder", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? [fileEntry("clip.mp4")] : []));
+      mockStat.mockImplementation(async (p) => (String(p).endsWith(".mp4") ? FILE : DIRECTORY));
+      mockInvoke.mockImplementation(async (cmd) => (cmd === "process_video" ? new Promise(() => {}) : undefined));
+      await setPath("/test");
+
+      expect(mockInvoke).toHaveBeenCalledWith("process_video", expect.objectContaining({ tmpDir: "/test/.fm-tmp" }));
     });
   });
 

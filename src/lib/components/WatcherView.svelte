@@ -17,6 +17,7 @@
     const selected = await open({ directory: true });
     if (selected !== null) {
       watcher.path = selected;
+      await watcher.apply();
     }
   }
 </script>
@@ -27,8 +28,12 @@
       <label for="watch-folder">Folder</label>
       <input
         id="watch-folder"
-        placeholder="Enter a folder path..."
+        placeholder="Enter a folder path and press Enter..."
         bind:value={watcher.path}
+        onchange={() => watcher.apply()}
+        onkeydown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
         class={{ invalid: !watcher.pathIsValid }}
         aria-invalid={!watcher.pathIsValid || undefined}
         {@attach cleanPaste}

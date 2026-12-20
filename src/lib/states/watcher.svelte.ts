@@ -17,12 +17,14 @@ export interface LogEntry {
 }
 
 export const SUBFOLDERS: Operation[] = ["rotate_left", "rotate_right", "fix"];
+/** ffmpeg writes here first; named for the app so that clearing it never hits a user's own tmp folder */
+const TMP_DIR = ".fm-tmp";
+const WORK_FOLDERS: string[] = [...SUBFOLDERS, "output", TMP_DIR];
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
-const DEBOUNCE_MS = 300;
 const VIDEO_EXTENSIONS = new Set([
   "mp4",
   "mkv",
@@ -57,10 +59,6 @@ export class Watcher {
 
   log: LogEntry[] = $state([]);
 
-  private get _basePath(): string {
-    return normalizePath(this.path);
-  }
-
   private _nextId = 0;
   private _running = false;
   private _currentEntry: LogEntry | null = null;
@@ -71,7 +69,7 @@ export class Watcher {
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
   private _unwatchers: UnwatchFn[] = [];
-  private _debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The applied folder; `path` is only the input text until `apply()` takes it over. */
   private _activePath = "";
   private _generation = 0;
 
@@ -82,20 +80,19 @@ export class Watcher {
   }
 
   constructor() {
-    this.cleanup = $effect.root(() => {
-      $effect(() => {
-        void this.path;
-        this._onPathChange();
-      });
-      return () => {
-        this._stopWatching();
-      };
-    });
+    this.cleanup = () => {
+      this._generation++;
+      this._stopWatching();
+    };
   }
 
-  private _onPathChange() {
-    if (this._debounceTimer) clearTimeout(this._debounceTimer);
-    this._debounceTimer = setTimeout(() => void this._applyPathChange().catch(() => {}), DEBOUNCE_MS);
+  /**
+   * Starts watching the folder in `path` (or stops, when it is empty). Called on an explicit action only (Enter,
+   * leaving the field, the Open dialog): watching creates working folders, so every intermediate path the user
+   * types must not be watched.
+   */
+  async apply() {
+    await this._applyPathChange().catch(() => {});
   }
 
   private async _applyPathChange() {
@@ -109,35 +106,37 @@ export class Watcher {
     this._waiting.clear();
     this.ffmpegError = "";
 
-    if (!this.path) {
+    const path = this.path;
+    if (!path) {
       this._pathError = "";
       return;
     }
 
     try {
-      const info = await stat(this.path);
+      const info = await stat(path);
       if (gen !== this._generation) return;
       if (!info.isDirectory) {
         this._pathError = "Path is not a directory";
         return;
       }
       this._pathError = "";
-      await this._startWatching(gen);
+      await this._startWatching(path, gen);
     } catch (e) {
       if (gen !== this._generation) return;
       this._pathError = errMsg(e);
     }
   }
 
+  /** Empties the app's own working folder; never touches folders the app did not create. */
   private async _clearTmp(basePath: string) {
-    const tmpDir = `${basePath}/tmp`;
+    const tmpDir = `${basePath}/${TMP_DIR}`;
     if (!(await exists(tmpDir))) return;
     const entries = await readDir(tmpDir);
     const activeTmpName = this._currentEntry ? `${this._currentEntry.operation}_${this._currentEntry.filename}` : null;
     await Promise.allSettled(entries.filter((e) => e.name !== activeTmpName).map((e) => remove(`${tmpDir}/${e.name}`)));
   }
 
-  private async _startWatching(gen: number) {
+  private async _startWatching(path: string, gen: number) {
     try {
       await invoke("check_ffmpeg");
     } catch (e) {
@@ -148,14 +147,14 @@ export class Watcher {
     if (gen !== this._generation) return;
     this.ffmpegError = "";
 
+    const base = normalizePath(path);
+    this._activePath = base;
+
     await this._ensureSubfolders();
     if (gen !== this._generation) return;
 
-    await this._clearTmp(this._basePath);
+    await this._clearTmp(base);
     if (gen !== this._generation) return;
-
-    const base = this._basePath;
-    this._activePath = base;
 
     for (const op of SUBFOLDERS) {
       const entries = await readDir(`${base}/${op}`);
@@ -200,8 +199,9 @@ export class Watcher {
   }
 
   private async _ensureSubfolders() {
-    const base = this._basePath;
-    for (const folder of [...SUBFOLDERS, "output", "tmp"]) {
+    const base = this._activePath;
+    if (!base) return;
+    for (const folder of WORK_FOLDERS) {
       const folderPath = `${base}/${folder}`;
       if (!(await exists(folderPath))) {
         await mkdir(folderPath, { recursive: true });
@@ -213,7 +213,7 @@ export class Watcher {
   private async _onBaseEvent(rawPath: string, gen: number) {
     if (gen !== this._generation) return;
     const name = normalizePath(rawPath).split("/").pop() ?? "";
-    if ([...SUBFOLDERS, "output", "tmp"].includes(name)) {
+    if (WORK_FOLDERS.includes(name)) {
       await this._ensureSubfolders();
     }
   }
@@ -320,7 +320,7 @@ export class Watcher {
         jobId: this._currentJobId,
         input: entry.filePath,
         operation: entry.operation,
-        tmpDir: `${base}/tmp`,
+        tmpDir: `${base}/${TMP_DIR}`,
         outputDir: `${base}/output`,
       });
       entry.status = "done";
