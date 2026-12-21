@@ -22,6 +22,7 @@ vi.mock("./organizer-filters", async (importOriginal) => {
 import { invoke } from "@tauri-apps/api/core";
 import { exists, lstat, readDir, rename, stat } from "@tauri-apps/plugin-fs";
 import { isEntryEmpty } from "./organizer-filters";
+import { home } from "./home.svelte";
 import { Organizer } from "./organizer.svelte";
 
 const mockStat = vi.mocked(stat);
@@ -1178,6 +1179,42 @@ describe("Organizer", () => {
       await setMoveTarget("/nonexistent");
       expect(organizer.moveTargetIsValid).toBe(false);
       expect(organizer.moveTargetError).not.toBe("");
+    });
+  });
+
+  describe("~ for the home folder", () => {
+    beforeEach(() => {
+      home.dir = "/Users/me";
+    });
+    afterEach(() => {
+      home.dir = null;
+    });
+
+    it("scans and executes in the home folder for a path starting with ~/", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt")]);
+      await triggerScan("~/Movies/");
+      expect(organizer.path).toBe("~/Movies/"); // the field keeps what was typed
+      expect(organizer.dir).toBe("/Users/me/Movies");
+      expect(mockReadDir).toHaveBeenCalledWith("/Users/me/Movies");
+
+      mockExists.mockResolvedValue(true);
+      await organizer.deleteAll();
+      expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/Users/me/Movies/a.txt"] });
+    });
+
+    it("checks and moves into a move target starting with ~/", async () => {
+      mockReadDir.mockResolvedValue([file("a.txt")]);
+      await triggerScan("/test");
+      organizer.moveConfig.targetPath = "~/sorted";
+      await tick();
+      await drainAsync();
+      expect(mockStat).toHaveBeenCalledWith("/Users/me/sorted");
+      expect(organizer.moveTargetIsValid).toBe(true);
+
+      mockExists.mockImplementation(async (p) => String(p).startsWith("/test/"));
+      mockInvoke.mockResolvedValue(undefined);
+      await organizer.moveAll();
+      expect(mockInvoke).toHaveBeenCalledWith("move_file", { from: "/test/a.txt", to: "/Users/me/sorted/a.txt" });
     });
   });
 

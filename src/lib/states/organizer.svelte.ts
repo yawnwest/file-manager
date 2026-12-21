@@ -1,9 +1,11 @@
 import { isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
+import { expandHome } from "../utils/home";
 import { stat } from "@tauri-apps/plugin-fs";
 import safeRegex from "safe-regex2";
 import { compileGlob } from "./organizer-filters";
 import { VideoDurations } from "./organizer-durations.svelte";
+import { home } from "./home.svelte";
 import { moveEntries, renameEntries, trashEntries } from "./organizer-operations";
 import { scanFolder, sortEntries } from "./organizer-scan";
 import { computeNewName, LENGTH_PLACEHOLDER } from "./organizer-rename";
@@ -19,8 +21,8 @@ export class Organizer {
   // --- Path ---
   /** The folder field's text as typed (a bound input must get back exactly what it set) */
   path = $state("");
-  /** `path` without trailing slashes: the folder the operations work in */
-  readonly dir = $derived(this.path.replace(/\/+$/, ""));
+  /** `path` with `~` resolved and without trailing slashes: the folder the operations work in */
+  readonly dir = $derived(expandHome(this.path, home.dir).replace(/\/+$/, ""));
   private _pathError = $state("");
   readonly pathIsValid = $derived(!this._pathError);
 
@@ -37,6 +39,8 @@ export class Organizer {
 
   // --- Move config ---
   moveConfig: MoveConfig = $state({ targetPath: "" });
+  /** The move target field's text with `~` resolved: the folder entries are moved into */
+  readonly moveTarget = $derived(expandHome(this.moveConfig.targetPath, home.dir));
   private _moveTargetError = $state("");
   readonly moveTargetIsValid = $derived(!this._moveTargetError);
 
@@ -171,7 +175,7 @@ export class Organizer {
         this._scan();
       });
       $effect(() => {
-        void this.moveConfig.targetPath;
+        void this.moveTarget;
         this._validateMoveTarget();
       });
       $effect(() => {
@@ -250,7 +254,7 @@ export class Organizer {
     this._state = "moving";
     try {
       try {
-        const targetInfo = await stat(this.moveConfig.targetPath);
+        const targetInfo = await stat(this.moveTarget);
         if (!targetInfo.isDirectory) {
           this._moveTargetError = "Path is not a directory";
           return;
@@ -260,7 +264,7 @@ export class Organizer {
         return;
       }
 
-      await moveEntries(this.dir, this._entries, this.moveConfig.targetPath);
+      await moveEntries(this.dir, this._entries, this.moveTarget);
     } finally {
       this._state = "done";
     }
@@ -271,12 +275,12 @@ export class Organizer {
   private _validateMoveTarget() {
     if (this.moveDebounceTimer) clearTimeout(this.moveDebounceTimer);
     this.moveDebounceTimer = setTimeout(async () => {
-      if (!this.moveConfig.targetPath) {
+      if (!this.moveTarget) {
         this._moveTargetError = "";
         return;
       }
       try {
-        const info = await stat(this.moveConfig.targetPath);
+        const info = await stat(this.moveTarget);
         this._moveTargetError = info.isDirectory ? "" : "Path is not a directory";
       } catch (e) {
         this._moveTargetError = errMsg(e);

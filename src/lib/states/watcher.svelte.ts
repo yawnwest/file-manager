@@ -3,9 +3,11 @@ import { exists, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isSystemFile, isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
+import { expandHome } from "../utils/home";
 import { pathExists } from "../utils/fs";
 import { volumeRoot } from "../utils/volume-root";
 import type { JobProgress } from "../utils/progress";
+import { home } from "./home.svelte";
 import { interruptedMove, partialName } from "./watcher-moves";
 import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -66,8 +68,8 @@ function mayReplaceEntry(type: WatchEventKind): boolean {
 export class Watcher {
   /** The folder field's text as typed (a bound input must get back exactly what it set) */
   path = $state("");
-  /** `path` without trailing slashes: the folder the operations work in */
-  readonly dir = $derived(this.path.replace(/\/+$/, ""));
+  /** `path` with `~` resolved and without trailing slashes: the folder the operations work in */
+  readonly dir = $derived(expandHome(this.path, home.dir).replace(/\/+$/, ""));
   private _pathError = $state("");
   readonly pathIsValid = $derived(!this._pathError);
   ffmpegError = $state("");
