@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Action, Organizer } from "../states/organizer.svelte";
+  import { groupNames } from "../states/organizer-rename";
   import Icon from "./Icon.svelte";
 
   let {
@@ -35,9 +36,7 @@
   let matchPatternInput = $state<HTMLInputElement>();
   let renamePatternInput = $state<HTMLInputElement>();
 
-  const matchGroups = $derived(
-    [...(organizer.renameConfig.matchPattern ?? "").matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]),
-  );
+  const matchGroups = $derived(groupNames(organizer.renameConfig.matchPattern ?? ""));
 
   function insertAt(input: HTMLInputElement, get: () => string, set: (v: string) => void, snippet: string) {
     const start = input.selectionStart ?? 0;

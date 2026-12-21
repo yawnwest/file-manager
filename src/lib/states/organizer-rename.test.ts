@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { isVideoPath } from "../constants";
 import {
   applyRename,
+  groupNames,
   computeNewName,
   formatDuration,
   groupByDepthDeepestFirst,
@@ -229,4 +230,15 @@ describe("groupByDepthDeepestFirst", () => {
   it("returns no levels for no items", () => {
     expect(groupByDepthDeepestFirst([], (p: string) => p)).toEqual([]);
   });
+});
+
+describe("groupNames", () => {
+  it("lists the named groups in order", () =>
+    expect(groupNames("(?<show>.+)_(?<episode>S\\d\\dE\\d\\d)")).toEqual(["show", "episode"]));
+
+  it("ignores lookbehinds and unnamed groups", () => expect(groupNames("(?<=x)(a)(?:b)(?<!y)")).toEqual([]));
+
+  // the snippet buttons are keyed by name: a name listed twice crashed the page ("500 Internal Error")
+  it("lists a name only once, even if the pattern (invalidly) uses it twice", () =>
+    expect(groupNames("(?<episode>S\\d\\dE\\d\\d)(?<episode>S\\d\\dE\\d\\d)")).toEqual(["episode"]));
 });
