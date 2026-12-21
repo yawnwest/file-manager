@@ -77,6 +77,97 @@ describe("Watcher", () => {
     await drainAsync();
   }
 
+  describe("submit (Enter and leaving the field)", () => {
+    /** Each start (and restart) looks at the folder first */
+    function starts() {
+      return mockStat.mock.calls.filter(([p]) => p === watcher.dir).length;
+    }
+
+    it("starts watching a new path", async () => {
+      watcher.path = "/test";
+      await watcher.submit();
+      await drainAsync();
+      expect(watcher.watching).toBe(true);
+    });
+
+    it("does not start over for the path it watches already, so Enter and then leaving the field start once", async () => {
+      watcher.path = "/test";
+      await watcher.submit();
+      await drainAsync();
+      watcher.log = [{ id: 1, filename: "a.mp4", filePath: "/test/fix/a.mp4", operation: "fix", status: "done" }];
+
+      await watcher.submit();
+      await drainAsync();
+
+      expect(starts()).toBe(1);
+      expect(watcher.log).toHaveLength(1);
+    });
+
+    it("does not start over while it is still starting", async () => {
+      watcher.path = "/test";
+      void watcher.submit();
+      await watcher.submit();
+      await drainAsync();
+      expect(starts()).toBe(1);
+    });
+
+    it("does not start over while it waits for the drive", async () => {
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      watcher.path = "/Volumes/Stick/videos";
+      await watcher.submit();
+      await drainAsync();
+      mockStat.mockClear();
+
+      await watcher.submit();
+
+      expect(mockStat).not.toHaveBeenCalled();
+      expect(watcher.waitingForFolder).toBe(true);
+    });
+
+    it("tries again after the folder was not found", async () => {
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      watcher.path = "/Users/me/videos";
+      await watcher.submit();
+      await drainAsync();
+      expect(watcher.pathError).toBe("Folder not found");
+
+      // the user creates the folder and presses Enter again
+      mockExists.mockResolvedValue(true);
+      mockStat.mockResolvedValue(DIRECTORY);
+      await watcher.submit();
+      await drainAsync();
+      expect(watcher.watching).toBe(true);
+    });
+
+    it("tries again after ffmpeg was missing", async () => {
+      mockInvoke.mockImplementation(async (cmd) => {
+        if (cmd === "check_ffmpeg") throw new Error("ffmpeg not found");
+      });
+      watcher.path = "/test";
+      await watcher.submit();
+      await drainAsync();
+      expect(watcher.ffmpegError).not.toBe("");
+
+      mockInvoke.mockResolvedValue(undefined);
+      await watcher.submit();
+      await drainAsync();
+      expect(watcher.watching).toBe(true);
+    });
+
+    it("starts a changed path", async () => {
+      watcher.path = "/test";
+      await watcher.submit();
+      await drainAsync();
+      watcher.path = "/other";
+      await watcher.submit();
+      await drainAsync();
+      expect(starts()).toBe(1);
+      expect(mockStat).toHaveBeenCalledWith("/test");
+    });
+  });
+
   describe("path validation", () => {
     it("sets pathError when stat throws", async () => {
       mockStat.mockRejectedValue(new Error("no such file"));

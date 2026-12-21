@@ -92,9 +92,9 @@
         id="watch-folder"
         placeholder="Enter a folder path and press Enter..."
         bind:value={watcher.path}
-        onchange={() => watcher.apply()}
+        onchange={() => watcher.submit()}
         onkeydown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Enter") void watcher.submit();
         }}
         class={{ invalid: !watcher.pathIsValid }}
         aria-invalid={!watcher.pathIsValid || undefined}

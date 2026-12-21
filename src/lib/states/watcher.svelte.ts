@@ -96,6 +96,8 @@ export class Watcher {
   /** The applied folder; `path` is only the input text until `apply()` takes it over. */
   private _activePath = "";
   private _generation = 0;
+  /** `dir` at the last apply(); null before the first */
+  private _appliedDir: string | null = null;
 
   readonly cleanup: () => void;
   /**
@@ -129,6 +131,17 @@ export class Watcher {
     await this._applyPathChange().catch(() => {});
   }
 
+  /**
+   * Applies the path typed into the field, on Enter and when leaving the field. Starting over would cancel the
+   * running job and clear the log, so a path that is already being watched (or started, or waited for) is not
+   * applied again; after a failed attempt (folder not found, no ffmpeg) it is, so Enter tries again.
+   */
+  async submit() {
+    const failed = (this._pathError !== "" && !this._waitingForFolder) || this.ffmpegError !== "";
+    if (this.dir === this._appliedDir && !failed) return;
+    await this.apply();
+  }
+
   /** Starts watching the folder saved at the last run, unless a folder was typed in the meantime. */
   async restore() {
     const folder = await this._store.loadFolder();
@@ -155,6 +168,7 @@ export class Watcher {
     this._waitingForFolder = false;
 
     const path = this.dir;
+    this._appliedDir = path;
     if (!path) {
       this._pathError = "";
       this._saveFolder("");

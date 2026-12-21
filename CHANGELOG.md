@@ -13,7 +13,7 @@
 
 - macOS menu: the full screen item reads "Enter Full Screen" / "Exit Full Screen" instead of "Toggle Full Screen", and Close Window is no longer listed twice (it stays in File).
 - The buttons for choosing a folder (Organizer, Move target, Watcher) and for reloading the folder show icons instead of "Open …" and "↺"; hovering them shows what they do.
-- Watcher: watching starts only when you press Enter, leave the folder field or pick a folder in the Open dialog, no longer at every pause while typing. ffmpeg works in its own `.fm-tmp` folder; a `tmp` folder is never cleared any more (one left over from earlier versions can be deleted by hand).
+- Watcher: watching starts only when you press Enter, leave the folder field or pick a folder in the Open dialog, no longer at every pause while typing. The cursor stays in the field after Enter, and leaving the field afterwards does not start the same folder a second time. ffmpeg works in its own `.fm-tmp` folder; a `tmp` folder is never cleared any more (one left over from earlier versions can be deleted by hand).
 - Watcher: ffmpeg is no longer stopped after a fixed 30 minutes, so long rotations (e.g. 4K) can finish. It is only stopped when it reports no progress for 5 minutes.
 - Watcher: also processes `.asf`, `.m2v`, `.mp4v` and `.ogg` videos; it now uses the same list of video types as the organizer.
 - Delete all, Rename all and Move all stay disabled after a filter change until the rescan has finished, and a rescan waits for a running operation.
