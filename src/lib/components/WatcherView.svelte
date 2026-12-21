@@ -15,7 +15,7 @@
   onDestroy(watcher.cleanup);
   void watcher.restore();
 
-  const OPERATION_LABELS: Record<string, string> = {
+  const OPERATION_LABELS: Record<Operation, string> = {
     rotate_left: "Rotate Left",
     rotate_right: "Rotate Right",
     fix: "Fix",
