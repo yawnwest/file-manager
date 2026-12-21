@@ -3,13 +3,9 @@
   import type { Organizer } from "../states/organizer.svelte";
   import { SvelteSet } from "svelte/reactivity";
 
-  let {
-    organizer,
-    action,
-  }: {
-    organizer: Organizer;
-    action: "delete" | "move" | "rename";
-  } = $props();
+  let { organizer }: { organizer: Organizer } = $props();
+
+  const action = $derived(organizer.action);
 
   const ROW_HEIGHT = 30;
   const OVERSCAN = 5;
