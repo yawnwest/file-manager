@@ -286,6 +286,22 @@ fn describe(d: Duration) -> String {
 /// time: re-encoding a long 4K video can take hours.
 const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// The time of the video ffmpeg has written so far, in seconds, from a line of its `-progress` output. ffmpeg
+/// reports it as `out_time_us` and, despite the name, `out_time_ms` in microseconds; `N/A` before the first frame
+/// and a negative value for streams starting before zero mean nothing yet.
+fn parse_out_time(line: &str) -> Option<f64> {
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?;
+    let micros: i64 = value.trim().parse().ok()?;
+    (micros >= 0).then(|| micros as f64 / 1_000_000.0)
+}
+
+/// The length of the video, if ffprobe could tell a sensible one; without it only the processed time is shown.
+fn usable_duration(duration: Result<f64, String>) -> Option<f64> {
+    duration.ok().filter(|d| d.is_finite() && *d > 0.0)
+}
+
 /// Runs ffmpeg (with `-progress pipe:1`, see `ffmpeg_args`) and stops it once it reports no progress for `stall`.
 async fn run_ffmpeg(
     mut cmd: Command,
@@ -293,6 +309,7 @@ async fn run_ffmpeg(
     jobs: &Jobs,
     job: u64,
     stall: Duration,
+    on_progress: &(dyn Fn(f64) + Send + Sync),
 ) -> Result<(), String> {
     cmd.arg(tmp_output)
         .stdin(Stdio::null())
@@ -322,7 +339,11 @@ async fn run_ffmpeg(
     let mut progress = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
     let status = loop {
         match timeout(stall, progress.next_line()).await {
-            Ok(Ok(Some(_))) => continue,
+            Ok(Ok(Some(line))) => {
+                if let Some(seconds) = parse_out_time(&line) {
+                    on_progress(seconds);
+                }
+            }
             // stdout closed: ffmpeg is exiting
             Ok(_) => match timeout(stall, child.wait()).await {
                 Ok(status) => break status,
@@ -423,6 +444,10 @@ pub async fn cancel_video(job_id: u64, jobs: State<'_, Jobs>) -> Result<(), Stri
 
 #[tauri::command]
 pub async fn get_video_duration(path: String) -> Result<f64, String> {
+    video_duration(&path).await
+}
+
+async fn video_duration(path: &str) -> Result<f64, String> {
     let stdout = ffprobe_output(
         &[
             "-show_entries",
@@ -430,7 +455,7 @@ pub async fn get_video_duration(path: String) -> Result<f64, String> {
             "-of",
             "default=noprint_wrappers=1:nokey=1",
         ],
-        &path,
+        path,
     )
     .await?;
 
@@ -504,9 +529,23 @@ pub async fn process_video(
     operation: String,
     tmp_dir: String,
     output_dir: String,
+    on_progress: tauri::ipc::Channel<serde_json::Value>,
     jobs: State<'_, Jobs>,
 ) -> Result<Option<String>, String> {
-    let result = process_video_job(job_id, &input, &operation, &tmp_dir, &output_dir, &jobs).await;
+    let report = |processed: f64, total: Option<f64>| {
+        // the page may be gone (reload): the job goes on regardless
+        let _ = on_progress.send(serde_json::json!({ "processed": processed, "total": total }));
+    };
+    let result = process_video_job(
+        job_id,
+        &input,
+        &operation,
+        &tmp_dir,
+        &output_dir,
+        &jobs,
+        &report,
+    )
+    .await;
     jobs.finish(job_id);
     result
 }
@@ -518,6 +557,7 @@ async fn process_video_job(
     tmp_dir: &str,
     output_dir: &str,
     jobs: &Jobs,
+    report: &(dyn Fn(f64, Option<f64>) + Send + Sync),
 ) -> Result<Option<String>, String> {
     if jobs.is_cancelled(job_id) {
         return Err(CANCELLED.to_string());
@@ -542,7 +582,9 @@ async fn process_video_job(
     let mut cmd = ffmpeg_command();
     cmd.args(ffmpeg_args(input, operation, &codec)?);
 
-    let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id, STALL_TIMEOUT).await;
+    let total = usable_duration(video_duration(input).await);
+    let on_progress = |processed: f64| report(processed, total);
+    let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id, STALL_TIMEOUT, &on_progress).await;
     // A cancel that came in while ffmpeg ran (or just as it finished) wins: keep the input untouched.
     if jobs.is_cancelled(job_id) {
         let _ = tokio::fs::remove_file(&tmp_output).await;
@@ -783,6 +825,7 @@ mod tests {
             "/definitely/missing/tmp",
             "/definitely/missing/output",
             &jobs,
+            &|_, _| {},
         ));
         assert_eq!(result, Err(CANCELLED.to_string()));
     }
@@ -1012,8 +1055,52 @@ mod tests {
             &Jobs::default(),
             1,
             Duration::from_millis(800),
+            &|_| {},
         ));
         assert_eq!(result, Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ffmpeg_reports_how_far_ffmpeg_got() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // the blocks ffmpeg writes with -progress pipe:1, shortened
+        let script = "echo out_time_us=N/A; echo progress=continue; \
+                      echo frame=10; echo out_time_us=1500000; echo progress=continue; \
+                      echo out_time_us=3000000; echo speed=2.1x; echo progress=end";
+        let reported = std::sync::Mutex::new(Vec::new());
+        let result = runtime.block_on(run_ffmpeg(
+            fake_ffmpeg(script),
+            "/nonexistent/out.mp4",
+            &Jobs::default(),
+            3,
+            Duration::from_secs(5),
+            &|seconds| reported.lock().unwrap().push(seconds),
+        ));
+        assert_eq!(result, Ok(()));
+        assert_eq!(*reported.lock().unwrap(), [1.5, 3.0]);
+    }
+
+    #[test]
+    fn parse_out_time_reads_the_processed_time() {
+        assert_eq!(parse_out_time("out_time_us=2500000"), Some(2.5));
+        // ffmpeg's out_time_ms is in microseconds as well
+        assert_eq!(parse_out_time("out_time_ms=2500000"), Some(2.5));
+        assert_eq!(parse_out_time("out_time_us=N/A"), None);
+        assert_eq!(parse_out_time("out_time_us=-23220"), None);
+        assert_eq!(parse_out_time("out_time=00:00:02.500000"), None);
+        assert_eq!(parse_out_time("speed=1.5x"), None);
+    }
+
+    #[test]
+    fn usable_duration_only_takes_a_positive_length() {
+        assert_eq!(usable_duration(Ok(1320.5)), Some(1320.5));
+        assert_eq!(usable_duration(Ok(0.0)), None);
+        assert_eq!(usable_duration(Ok(f64::NAN)), None);
+        assert_eq!(usable_duration(Err("no duration".to_string())), None);
     }
 
     #[cfg(unix)]
@@ -1030,6 +1117,7 @@ mod tests {
             &Jobs::default(),
             2,
             Duration::from_millis(500),
+            &|_| {},
         ));
         assert!(result.is_err_and(|e| e.contains("no progress")));
         assert!(started.elapsed() < Duration::from_secs(5));

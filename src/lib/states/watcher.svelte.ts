@@ -1,9 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { exists, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isAppleDouble, isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
+import type { JobProgress } from "../utils/progress";
 import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
@@ -16,6 +17,8 @@ export interface LogEntry {
   operation: Operation;
   /** moving: a dropped video on its way into the operation folder, still at `filePath` (see moveIntoFolder) */
   status: "moving" | "queued" | "processing" | "done" | "error";
+  /** How far ffmpeg got, while processing */
+  progress?: JobProgress;
   message?: string;
 }
 
@@ -446,6 +449,12 @@ export class Watcher {
     const jobId = invoke<number>("new_video_job");
     this._currentJobId = jobId;
     entry.status = "processing";
+    entry.progress = undefined;
+    const startedAt = Date.now();
+    const onProgress = new Channel<{ processed: number; total: number | null }>();
+    onProgress.onmessage = ({ processed, total }) => {
+      if (entry.status === "processing") entry.progress = { processed, total, startedAt };
+    };
 
     const gen = this._generation;
     let requeue = false;
@@ -457,6 +466,7 @@ export class Watcher {
         operation: entry.operation,
         tmpDir: `${base}/${TMP_DIR}`,
         outputDir: `${base}/output`,
+        onProgress,
       });
       entry.status = "done";
       if (warning) entry.message = warning;
