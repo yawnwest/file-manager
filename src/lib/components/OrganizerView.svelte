@@ -123,21 +123,17 @@
   />
 
   <ActionPanel
-    bind:action={organizer.action}
     {organizer}
-    disabled={organizer.isExecuting}
-    disabledExecute={!organizer.canExecute}
     onDeleteAll={deleteAll}
     onMoveAll={moveAll}
     onRenameAll={renameAll}
     onOpenMoveTarget={openMoveTarget}
     onWriteTaggedFiles={writeTaggedFiles}
-    disabledWrite={!organizer.path || writingTags}
     {writingTags}
     {writeTagsResult}
   />
 
-  <EntriesTable {organizer} action={organizer.action} />
+  <EntriesTable {organizer} />
 </div>
 
 <style>
