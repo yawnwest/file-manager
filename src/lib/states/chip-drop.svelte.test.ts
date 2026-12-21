@@ -72,10 +72,10 @@ describe("ChipDrop", () => {
     );
   });
 
-  it("reports the files that were not moved", async () => {
+  it("reports the files that were not added", async () => {
     const { deps, drop } = setup([{ path: "/drop/notes.txt", message: "Not a video" }]);
     await drop.handle({ type: "drop", paths: ["/drop/notes.txt"], position: at(50) });
-    expect(deps.report).toHaveBeenCalledWith("1 file was not moved", "notes.txt: Not a video");
+    expect(deps.report).toHaveBeenCalledWith("1 file was not added", "notes.txt: Not a video");
   });
 });
 
@@ -86,6 +86,6 @@ describe("failedMovesReport", () => {
         { path: "/drop/a.mp4", message: "Already exists in fix/" },
         { path: "C:\\drop\\b.txt", message: "Not a video" },
       ]),
-    ).toEqual({ title: "2 files were not moved", text: "a.mp4: Already exists in fix/\nb.txt: Not a video" });
+    ).toEqual({ title: "2 files were not added", text: "a.mp4: Already exists in fix/\nb.txt: Not a video" });
   });
 });

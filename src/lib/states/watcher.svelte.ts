@@ -562,14 +562,15 @@ export class Watcher {
   }
 
   /**
-   * Moves dropped videos into an operation folder, where the watcher picks them up. Never overwrites a file
-   * there; skips anything that is not a video file. Does nothing while not watching.
+   * Puts dropped videos into an operation folder, where the watcher picks them up: moved from the same drive,
+   * copied from another one (the original stays), as Finder and Explorer do. Never overwrites a file there; skips
+   * anything that is not a video file. Does nothing while not watching.
    *
-   * Across drives a move is a copy, which can take minutes onto a slow USB stick. The copy goes to a hidden
+   * A copy from another drive can take minutes onto a slow USB stick. The file goes to a hidden
    * `.<name>.fm-part` the watcher ignores and is renamed once complete, so a half-copied video is never processed
    * (a pause in writing would look like a finished file). A move the app could not finish is cleaned up at the next
    * start (see _finishInterruptedMoves).
-   * @returns the files that were not moved, with the reason
+   * @returns the files that were not added, with the reason
    */
   async moveIntoFolder(paths: string[], operation: Operation): Promise<{ path: string; message: string }[]> {
     const base = this._activePath;
@@ -591,11 +592,12 @@ export class Watcher {
         const id = this._nextId++;
         this.log.unshift({ id, filename: name, filePath: path, operation, status: "moving" });
         try {
-          // the backend falls back to copy + delete when the target is on another volume
-          await invoke("move_file", { from: path, to: partial });
+          // like Finder and Explorer: moved within a drive, copied from another drive (the original stays there)
+          const transfer = await invoke<"moved" | "copied">("move_or_copy_file", { from: path, to: partial });
           if (await pathExists(target)) {
-            // a file of the same name turned up meanwhile: never overwrite it, put the video back instead
-            await invoke("move_file", { from: partial, to: path });
+            // a file of the same name turned up meanwhile: never overwrite it, undo instead
+            if (transfer === "copied") await remove(partial);
+            else await invoke("move_file", { from: partial, to: path });
             throw new Error(`Already exists in ${operation}/`);
           }
           await rename(partial, target);
