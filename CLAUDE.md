@@ -37,6 +37,10 @@ Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
 
 - **Svelte 5, current syntax only.** No `class:` directives (use `class={[...]}` / `class={{...}}`), no `use:` actions (use `{@attach ...}` with `Attachment` from `svelte/attachments`), no `{@const}` (use `{const x = $derived(...)}`), no stores or `export let`. `pnpm check` flags deprecated syntax as warnings; keep it at zero.
 - TypeScript strict, `checkJs` on. Prettier: print width 120, LF.
+- **Two TypeScripts side by side:** `typescript` is the TS 6 API (`npm:@typescript/typescript6`), because
+  typescript-eslint does not support TS 7 yet; TS 7 is `@typescript/native` and does the type checking
+  (`svelte-check --tsgo`, Svelte files via the `contentMappers` entry in `tsconfig.json`). Bump them separately;
+  once typescript-eslint supports TS 7, `typescript` can become TS 7 itself.
 - Rust: edition 2024, `rust-version` in `Cargo.toml` tracks the highest MSRV among dependencies. Clippy warnings are errors.
 - Commits follow Conventional Commits (enforced by commitlint): `feat:`, `fix:`, `build:`, `chore:`, `refactor:` ...
 - Git hooks via Lefthook (`lefthook.yml`, installed by `pnpm install`): pre-commit runs Prettier + ESLint on staged files,
