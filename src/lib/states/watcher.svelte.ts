@@ -27,7 +27,7 @@ export interface LogEntry {
 export const SUBFOLDERS: Operation[] = ["rotate_left", "rotate_right", "fix"];
 /** ffmpeg writes here first; named for the app so that clearing it never hits a user's own tmp folder */
 const TMP_DIR = ".fm-tmp";
-/** Result of `process_video` (watcher.rs) */
+/** Result of `process_video` (watcher/mod.rs) */
 interface ProcessResult {
   /** For the log, e.g. that the input could not be deleted */
   warning: string | null;

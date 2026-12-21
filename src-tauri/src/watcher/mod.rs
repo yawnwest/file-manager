@@ -17,6 +17,35 @@ pub(crate) use jobs::kill_pid;
 
 const CANCELLED: &str = "Cancelled";
 
+/// What the watcher does to a video, named after its operation folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operation {
+    RotateLeft,
+    RotateRight,
+    Fix,
+}
+
+impl Operation {
+    /// The operation of the folder `name` (`rotate_left`, `rotate_right` or `fix`), as the frontend sends it.
+    fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "rotate_left" => Ok(Self::RotateLeft),
+            "rotate_right" => Ok(Self::RotateRight),
+            "fix" => Ok(Self::Fix),
+            _ => Err(format!("Unknown operation: {name}")),
+        }
+    }
+
+    /// The folder name, which also prefixes the temporary output
+    fn name(self) -> &'static str {
+        match self {
+            Self::RotateLeft => "rotate_left",
+            Self::RotateRight => "rotate_right",
+            Self::Fix => "fix",
+        }
+    }
+}
+
 /// Windows: keeps console programs (ffmpeg, ffprobe, taskkill) from opening a console window each time they
 /// run, as the app itself has no console (`windows_subsystem = "windows"`).
 #[cfg(windows)]
@@ -160,6 +189,7 @@ async fn process_video_job(
     if jobs.is_cancelled(job_id) {
         return Err(CANCELLED.to_string());
     }
+    let operation = Operation::parse(operation)?;
 
     let filename = Path::new(input)
         .file_name()
@@ -167,9 +197,9 @@ async fn process_video_job(
         .to_string_lossy()
         .to_string();
 
-    let tmp_output = format!("{}/{}_{}", tmp_dir, operation, filename);
+    let tmp_output = format!("{}/{}_{}", tmp_dir, operation.name(), filename);
 
-    let codec = if operation.starts_with("rotate_") {
+    let codec = if operation != Operation::Fix {
         detect_video_codec(input).await.unwrap_or_default()
     } else {
         String::new()
@@ -178,7 +208,7 @@ async fn process_video_job(
         .await
         .map_err(|e| format!("Cannot read input: {}", e))?;
     let mut cmd = ffmpeg_command();
-    cmd.args(ffmpeg_args(input, operation, &codec)?);
+    cmd.args(ffmpeg_args(input, operation, &codec));
 
     let total = usable_duration(video_duration(input).await);
     let on_progress = |processed: f64| report(processed, total);
@@ -292,6 +322,21 @@ async fn remove_input(input: &str, before: &InputId) -> InputAfterRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_reads_the_folder_names_and_rejects_others() {
+        for operation in [
+            Operation::RotateLeft,
+            Operation::RotateRight,
+            Operation::Fix,
+        ] {
+            assert_eq!(Operation::parse(operation.name()), Ok(operation));
+        }
+        assert_eq!(
+            Operation::parse("explode"),
+            Err("Unknown operation: explode".to_string())
+        );
+    }
 
     #[test]
     fn wait_until_idle_returns_once_the_cancelled_jobs_finished() {

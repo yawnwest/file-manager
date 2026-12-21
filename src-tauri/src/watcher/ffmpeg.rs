@@ -6,10 +6,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 
-use super::CANCELLED;
 #[cfg(windows)]
 use super::CREATE_NO_WINDOW;
 use super::jobs::{Jobs, kill_pid};
+use super::{CANCELLED, Operation};
 
 fn find_binary(name: &str, candidates: &[&str]) -> Command {
     let program = candidates
@@ -117,12 +117,12 @@ const STREAM_MAPS: [&str; 8] = [
 
 /// ffmpeg arguments between `-i <input>` and the output path. `codec` is the first video stream's codec
 /// and only used for rotations.
-fn operation_args(operation: &str, codec: &str) -> Result<Vec<&'static str>, String> {
+fn operation_args(operation: Operation, codec: &str) -> Vec<&'static str> {
     let mut args = STREAM_MAPS.to_vec();
     args.extend(["-c", "copy"]);
     match operation {
-        "rotate_left" | "rotate_right" => {
-            let transpose = if operation == "rotate_left" {
+        Operation::RotateLeft | Operation::RotateRight => {
+            let transpose = if operation == Operation::RotateLeft {
                 "transpose=2"
             } else {
                 "transpose=1"
@@ -130,26 +130,21 @@ fn operation_args(operation: &str, codec: &str) -> Result<Vec<&'static str>, Str
             args.extend(["-filter:v:0", transpose]);
             args.extend(rotate_codec_args(codec));
         }
-        "fix" => args.extend(["-avoid_negative_ts", "make_zero"]),
-        _ => return Err(format!("Unknown operation: {}", operation)),
+        Operation::Fix => args.extend(["-avoid_negative_ts", "make_zero"]),
     }
-    Ok(args)
+    args
 }
 
 /// The full ffmpeg argument list for `input`, except the output path.
-pub(super) fn ffmpeg_args<'a>(
-    input: &'a str,
-    operation: &str,
-    codec: &str,
-) -> Result<Vec<&'a str>, String> {
+pub(super) fn ffmpeg_args<'a>(input: &'a str, operation: Operation, codec: &str) -> Vec<&'a str> {
     // progress reports on stdout let run_ffmpeg tell a slow job from a hung one
     let mut args = vec!["-y", "-nostats", "-progress", "pipe:1"];
-    if operation == "fix" {
+    if operation == Operation::Fix {
         // input option: generate missing timestamps while reading (after -i it would have no effect)
         args.extend(["-fflags", "+genpts"]);
     }
     args.extend(["-i", input]);
-    args.extend(operation_args(operation, codec)?);
+    args.extend(operation_args(operation, codec));
     // the output keeps the input's extension; ffmpeg cannot infer a muxer from .mp4v
     if Path::new(input)
         .extension()
@@ -157,7 +152,7 @@ pub(super) fn ffmpeg_args<'a>(
     {
         args.extend(["-f", "mp4"]);
     }
-    Ok(args)
+    args
 }
 
 fn describe(d: Duration) -> String {
@@ -373,13 +368,17 @@ mod tests {
 
     #[test]
     fn operation_args_keep_all_streams() {
-        for operation in ["fix", "rotate_left", "rotate_right"] {
-            let args = operation_args(operation, "h264").unwrap();
-            assert_eq!(&args[..STREAM_MAPS.len()], STREAM_MAPS, "{operation}");
+        for operation in [
+            Operation::Fix,
+            Operation::RotateLeft,
+            Operation::RotateRight,
+        ] {
+            let args = operation_args(operation, "h264");
+            assert_eq!(&args[..STREAM_MAPS.len()], STREAM_MAPS, "{operation:?}");
             assert_eq!(
                 &args[STREAM_MAPS.len()..][..2],
                 ["-c", "copy"],
-                "{operation}"
+                "{operation:?}"
             );
         }
     }
@@ -387,16 +386,16 @@ mod tests {
     #[test]
     fn operation_args_fix_copies_and_shifts_negative_timestamps() {
         assert_eq!(
-            operation_args("fix", "").unwrap()[STREAM_MAPS.len() + 2..],
+            operation_args(Operation::Fix, "")[STREAM_MAPS.len() + 2..],
             ["-avoid_negative_ts", "make_zero"]
         );
     }
 
     #[test]
     fn ffmpeg_args_only_fix_has_input_options() {
-        for operation in ["rotate_left", "rotate_right"] {
+        for operation in [Operation::RotateLeft, Operation::RotateRight] {
             assert_eq!(
-                ffmpeg_args("in.mp4", operation, "h264").unwrap()[..6],
+                ffmpeg_args("in.mp4", operation, "h264")[..6],
                 ["-y", "-nostats", "-progress", "pipe:1", "-i", "in.mp4"]
             );
         }
@@ -404,7 +403,7 @@ mod tests {
 
     #[test]
     fn operation_args_rotate_only_filters_the_first_video_stream() {
-        let left = operation_args("rotate_left", "hevc").unwrap();
+        let left = operation_args(Operation::RotateLeft, "hevc");
         assert_eq!(
             left[STREAM_MAPS.len() + 2..],
             [
@@ -418,7 +417,7 @@ mod tests {
                 "hvc1"
             ]
         );
-        let right = operation_args("rotate_right", "hevc").unwrap();
+        let right = operation_args(Operation::RotateRight, "hevc");
         assert!(
             right
                 .windows(2)
@@ -429,7 +428,7 @@ mod tests {
     #[test]
     fn ffmpeg_args_fix_regenerates_timestamps_while_reading() {
         // genpts is a demuxer flag: after -i it would apply to the output and do nothing
-        let args = ffmpeg_args("/in/clip.ts", "fix", "").unwrap();
+        let args = ffmpeg_args("/in/clip.ts", Operation::Fix, "");
         let input = args.iter().position(|a| *a == "-i").unwrap();
         let genpts = args.windows(2).position(|w| w == ["-fflags", "+genpts"]);
         assert!(genpts.is_some_and(|i| i < input), "{args:?}");
@@ -439,20 +438,11 @@ mod tests {
     #[test]
     fn ffmpeg_args_names_the_muxer_for_mp4v() {
         // ffmpeg has no muxer registered for .mp4v and cannot pick one from the output name
-        let args = ffmpeg_args("/in/clip.mp4v", "fix", "").unwrap();
+        let args = ffmpeg_args("/in/clip.mp4v", Operation::Fix, "");
         assert_eq!(args[args.len() - 2..], ["-f", "mp4"], "{args:?}");
-        let args = ffmpeg_args("/in/CLIP.MP4V", "rotate_left", "h264").unwrap();
+        let args = ffmpeg_args("/in/CLIP.MP4V", Operation::RotateLeft, "h264");
         assert_eq!(args[args.len() - 2..], ["-f", "mp4"], "{args:?}");
-        assert!(
-            !ffmpeg_args("/in/clip.mp4", "fix", "")
-                .unwrap()
-                .contains(&"-f")
-        );
-    }
-
-    #[test]
-    fn operation_args_rejects_unknown_operation() {
-        assert!(operation_args("explode", "").is_err());
+        assert!(!ffmpeg_args("/in/clip.mp4", Operation::Fix, "").contains(&"-f"));
     }
 
     #[test]
