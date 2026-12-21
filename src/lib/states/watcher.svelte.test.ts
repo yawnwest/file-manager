@@ -39,6 +39,9 @@ function fileEntry(name: string): FakeDirEntry {
   return { name, isFile: true, isDirectory: false, isSymlink: false };
 }
 
+/** What process_video returns for a video it processed and whose input it deleted */
+const PROCESSED = { warning: null, requeue: false };
+
 const DIRECTORY = { isDirectory: true, isFile: false, size: 0 } as Awaited<ReturnType<typeof stat>>;
 const FILE = { isDirectory: false, isFile: true, size: 1024 } as Awaited<ReturnType<typeof stat>>;
 
@@ -615,10 +618,11 @@ describe("Watcher", () => {
 
     it("processes entry when the file still exists", async () => {
       mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd) => (cmd === "process_video" ? PROCESSED : undefined));
       const entry = errorEntry();
       await watcher.retry(entry);
       for (let i = 0; i < 20; i++) await tick();
-      expect(entry.status).not.toBe("error");
+      expect(entry.status).toBe("done");
     });
 
     it("sets error message when file no longer exists", async () => {
@@ -724,7 +728,9 @@ describe("Watcher", () => {
       mockInvoke.mockImplementation((cmd: unknown) => {
         if (cmd !== "process_video") return Promise.resolve(undefined);
         runs++;
-        return Promise.resolve(runs === 1 ? "Input changed during processing, not deleted" : null);
+        return Promise.resolve(
+          runs === 1 ? { warning: "Input changed during processing, not deleted", requeue: true } : PROCESSED,
+        );
       });
       await setPath("/test");
       await drainAsync();

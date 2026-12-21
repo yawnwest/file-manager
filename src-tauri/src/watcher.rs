@@ -541,7 +541,7 @@ pub async fn process_video(
     output_dir: String,
     on_progress: tauri::ipc::Channel<serde_json::Value>,
     jobs: State<'_, Jobs>,
-) -> Result<Option<String>, String> {
+) -> Result<serde_json::Value, String> {
     let report = |processed: f64, total: Option<f64>| {
         // the page may be gone (reload): the job goes on regardless
         let _ = on_progress.send(serde_json::json!({ "processed": processed, "total": total }));
@@ -557,7 +557,7 @@ pub async fn process_video(
     )
     .await;
     jobs.finish(job_id);
-    result
+    result.map(|input| input.to_json())
 }
 
 async fn process_video_job(
@@ -568,7 +568,7 @@ async fn process_video_job(
     output_dir: &str,
     jobs: &Jobs,
     report: &(dyn Fn(f64, Option<f64>) + Send + Sync),
-) -> Result<Option<String>, String> {
+) -> Result<InputAfterRun, String> {
     if jobs.is_cancelled(job_id) {
         return Err(CANCELLED.to_string());
     }
@@ -616,8 +616,32 @@ async fn process_video_job(
     Ok(remove_input(input, &input_id).await)
 }
 
-/// Matched by the frontend (watcher.svelte.ts), which queues the kept file again
-const INPUT_CHANGED: &str = "Input changed during processing, not deleted";
+/// What became of the input once its output was written.
+#[derive(Debug, PartialEq)]
+enum InputAfterRun {
+    Deleted,
+    /// Replaced or changed while ffmpeg read it: kept, as it was never processed
+    Changed,
+    /// Could not be deleted, for this reason
+    NotDeleted(String),
+}
+
+impl InputAfterRun {
+    /// The result of `process_video`: a warning for the log, and whether the file is to be queued again.
+    fn to_json(&self) -> serde_json::Value {
+        let (warning, requeue) = match self {
+            Self::Deleted => (None, false),
+            Self::Changed => (
+                Some("Input changed during processing, not deleted".to_string()),
+                true,
+            ),
+            Self::NotDeleted(reason) => {
+                (Some(format!("Input could not be deleted: {reason}")), false)
+            }
+        };
+        serde_json::json!({ "warning": warning, "requeue": requeue })
+    }
+}
 
 /// What identifies the input file that ffmpeg read, to notice it being replaced or changed meanwhile.
 #[derive(Debug, PartialEq)]
@@ -664,17 +688,17 @@ fn windows_file_id(path: &str) -> std::io::Result<(u32, u64)> {
 }
 
 /// Deletes the processed input, unless it is no longer the file ffmpeg read (replaced or still being written):
-/// that one was never processed. Returns a warning for the log when the input is kept.
-async fn remove_input(input: &str, before: &InputId) -> Option<String> {
+/// that one was never processed.
+async fn remove_input(input: &str, before: &InputId) -> InputAfterRun {
     match input_id(input).await {
         Ok(now) if now == *before => {}
-        Ok(_) => return Some(INPUT_CHANGED.to_string()),
-        Err(e) => return Some(format!("Input could not be deleted: {}", e)),
+        Ok(_) => return InputAfterRun::Changed,
+        Err(e) => return InputAfterRun::NotDeleted(e.to_string()),
     }
-    if let Err(e) = tokio::fs::remove_file(input).await {
-        return Some(format!("Input could not be deleted: {}", e));
+    match tokio::fs::remove_file(input).await {
+        Ok(()) => InputAfterRun::Deleted,
+        Err(e) => InputAfterRun::NotDeleted(e.to_string()),
     }
-    None
 }
 
 #[cfg(test)]
@@ -1004,6 +1028,23 @@ mod tests {
     }
 
     #[test]
+    fn tells_the_frontend_what_became_of_the_input() {
+        use serde_json::json;
+        assert_eq!(
+            InputAfterRun::Deleted.to_json(),
+            json!({ "warning": null, "requeue": false })
+        );
+        assert_eq!(
+            InputAfterRun::Changed.to_json(),
+            json!({ "warning": "Input changed during processing, not deleted", "requeue": true })
+        );
+        assert_eq!(
+            InputAfterRun::NotDeleted("Permission denied".into()).to_json(),
+            json!({ "warning": "Input could not be deleted: Permission denied", "requeue": false })
+        );
+    }
+
+    #[test]
     fn remove_input_keeps_a_file_that_was_replaced_or_changed_during_processing() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1020,9 +1061,9 @@ mod tests {
             let new = dir.join("new.mp4");
             std::fs::write(&new, b"new clip").unwrap();
             std::fs::rename(&new, &input).unwrap();
-            let warning = remove_input(input_str, &before).await;
+            let outcome = remove_input(input_str, &before).await;
             assert_eq!(std::fs::read(&input).unwrap(), b"new clip");
-            assert!(warning.is_some_and(|w| w.contains("changed")));
+            assert_eq!(outcome, InputAfterRun::Changed);
 
             // changed in place (same file, more data appended)
             let before = input_id(input_str).await.unwrap();
@@ -1031,12 +1072,18 @@ mod tests {
                 .open(&input)
                 .and_then(|mut f| std::io::Write::write_all(&mut f, b" more"))
                 .unwrap();
-            assert!(remove_input(input_str, &before).await.is_some());
+            assert_eq!(
+                remove_input(input_str, &before).await,
+                InputAfterRun::Changed
+            );
             assert!(input.exists());
 
             // unchanged: deleted
             let before = input_id(input_str).await.unwrap();
-            assert_eq!(remove_input(input_str, &before).await, None);
+            assert_eq!(
+                remove_input(input_str, &before).await,
+                InputAfterRun::Deleted
+            );
             assert!(!input.exists());
         });
         let _ = std::fs::remove_dir_all(&dir);
