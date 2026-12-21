@@ -5,6 +5,7 @@ import { isSystemFile, isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
 import type { JobProgress } from "../utils/progress";
+import { interruptedMove, partialName } from "./watcher-moves";
 import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
@@ -87,6 +88,8 @@ export class Watcher {
   private _waiting = new SvelteSet<string>();
   /** Dropped files being moved into an operation folder, as dropped */
   private _moving = new SvelteSet<string>();
+  /** partial files (full paths) of the moves running now, which _finishInterruptedMoves must not touch */
+  private _partials = new SvelteSet<string>();
   private _unwatchBase: UnwatchFn | null = null;
   private _unwatchOps = new SvelteMap<Operation, UnwatchFn>();
   /** The applied folder; `path` is only the input text until `apply()` takes it over. */
@@ -256,6 +259,9 @@ export class Watcher {
     await this._clearTmp(base);
     if (gen !== this._generation) return;
 
+    await this._finishInterruptedMoves(base);
+    if (gen !== this._generation) return;
+
     for (const op of SUBFOLDERS) {
       await this._scanOperation(base, op, gen);
       if (gen !== this._generation) return;
@@ -276,6 +282,30 @@ export class Watcher {
     await Promise.all(SUBFOLDERS.map((op) => this._watchOperation(base, op, gen)));
     if (gen !== this._generation) return;
     this._watching = true;
+  }
+
+  /**
+   * Cleans up after moves into the operation folders that the app did not finish (crash, force quit): a video
+   * that only lacks its name gets it, unless a file of that name exists, and a cut-off copy is removed.
+   */
+  private async _finishInterruptedMoves(base: string) {
+    for (const op of SUBFOLDERS) {
+      const folder = `${base}/${op}`;
+      const entries = await readDir(folder).catch(() => []);
+      for (const entry of entries) {
+        const leftover = interruptedMove(entry.name);
+        if (!leftover || !entry.isFile) continue;
+        const path = `${folder}/${entry.name}`;
+        if (this._partials.has(leftover.kind === "partial" ? path : `${folder}/${leftover.partial}`)) continue;
+        try {
+          if (leftover.kind === "copy") await remove(path);
+          else if (!(await pathExists(`${folder}/${leftover.target}`)))
+            await rename(path, `${folder}/${leftover.target}`);
+        } catch {
+          // left for the next start
+        }
+      }
+    }
   }
 
   private async _scanOperation(base: string, op: Operation, gen: number) {
@@ -502,7 +532,8 @@ export class Watcher {
    *
    * Across drives a move is a copy, which can take minutes onto a slow USB stick. The copy goes to a hidden
    * `.<name>.fm-part` the watcher ignores and is renamed once complete, so a half-copied video is never processed
-   * (a pause in writing would look like a finished file).
+   * (a pause in writing would look like a finished file). A move the app could not finish is cleaned up at the next
+   * start (see _finishInterruptedMoves).
    * @returns the files that were not moved, with the reason
    */
   async moveIntoFolder(paths: string[], operation: Operation): Promise<{ path: string; message: string }[]> {
@@ -513,13 +544,14 @@ export class Watcher {
       const name = normalizePath(path).split("/").pop() ?? "";
       const folder = `${base}/${operation}`;
       const target = `${folder}/${name}`;
-      const partial = `${folder}/.${name}.fm-part`;
+      const partial = `${folder}/${partialName(name)}`;
       try {
         if (!isVideoPath(name)) throw new Error("Not a video");
         if (this._moving.has(path)) throw new Error("Is already being moved");
         if (!(await stat(path)).isFile) throw new Error("Not a file");
         if (await pathExists(target)) throw new Error(`Already exists in ${operation}/`);
         this._moving.add(path);
+        this._partials.add(partial);
         // a move onto another drive is a copy that can take minutes: show it right away
         const id = this._nextId++;
         this.log.unshift({ id, filename: name, filePath: path, operation, status: "moving" });
@@ -534,6 +566,7 @@ export class Watcher {
           await rename(partial, target);
         } finally {
           this._moving.delete(path);
+          this._partials.delete(partial);
           // from here on the watcher lists the file itself, once it sees it in the operation folder
           this.log = this.log.filter((e) => e.id !== id);
         }

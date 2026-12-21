@@ -1,13 +1,15 @@
 //! Moving files, also across volumes.
 
+use std::ffi::OsString;
 use std::fs::{self, File, FileTimes, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Moves the file `from` to `to`. Within a volume this is a plain rename. Across volumes, where rename fails,
 /// the file is copied (with its permissions, timestamps and, on macOS, extended attributes and creation date
-/// where the target supports them) and the source is removed once the copy is complete. The copy never
-/// overwrites an existing target, and the source is kept if anything goes wrong.
+/// where the target supports them) under the name `copy_path(to)`, renamed to `to` once complete, and the source
+/// is removed after that. The copy never overwrites an existing target, and the source is kept if anything goes
+/// wrong.
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file_with(from, to, |from, to| fs::rename(from, to), copy_metadata)
 }
@@ -27,7 +29,16 @@ fn move_file_with(
     }
 }
 
-/// Copies `from` to a new file `to`; removes the partial copy (and only that) on failure.
+/// The hidden sibling of `to` a copy is written to; it gets `to`'s name only once complete, so a file under
+/// `to` is never cut off, while a leftover copy file (after a crash) is always incomplete.
+fn copy_path(to: &Path) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(to.file_name().unwrap_or_default());
+    name.push(".fm-copy");
+    to.with_file_name(name)
+}
+
+/// Copies `from` to a new file `to`, through `copy_path(to)`; removes its copy (and only that) on failure.
 fn copy_new(
     from: &Path,
     to: &Path,
@@ -40,8 +51,12 @@ fn copy_new(
             "only files can be moved to another volume",
         ));
     }
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let copy = copy_path(to);
     let mut src = File::open(from)?;
-    let mut dst = File::options().write(true).create_new(true).open(to)?;
+    let mut dst = File::options().write(true).create_new(true).open(&copy)?;
     let copied = (|| {
         io::copy(&mut src, &mut dst)?;
         // best effort: some file systems (e.g. exFAT/vfat on Linux) cannot store them, the data still moves
@@ -50,11 +65,15 @@ fn copy_new(
         if dst.metadata()?.len() != meta.len() {
             return Err(io::Error::other("copy is incomplete"));
         }
-        Ok(())
+        drop(dst);
+        // rename would replace a file that turned up under `to` meanwhile
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        fs::rename(&copy, to)
     })();
     if copied.is_err() {
-        drop(dst);
-        let _ = fs::remove_file(to);
+        let _ = fs::remove_file(&copy);
     }
     copied
 }
@@ -138,7 +157,6 @@ fn copy_xattrs(src: &File, dst: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime};
 
@@ -243,6 +261,48 @@ mod tests {
 
         assert_eq!(fs::read(&from).unwrap(), b"photo");
         assert_eq!(fs::read(&to).unwrap(), b"other");
+    }
+
+    #[test]
+    fn copies_under_a_temporary_name_until_the_copy_is_complete() {
+        // a crash mid-copy must not leave a cut-off file under the target's name
+        let tmp = TempDir::new();
+        let (from, to) = (tmp.0.join("a.jpg"), tmp.0.join("b.jpg"));
+        fs::write(&from, b"photo").unwrap();
+        let during_copy = std::cell::Cell::new(None);
+
+        move_file_with(&from, &to, cross_device, |_, _, _| {
+            during_copy.set(Some((to.exists(), copy_path(&to).exists())));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(during_copy.get(), Some((false, true)));
+        assert!(!copy_path(&to).exists());
+        assert_eq!(fs::read(&to).unwrap(), b"photo");
+    }
+
+    #[test]
+    fn never_overwrites_a_target_that_appears_during_the_copy() {
+        let tmp = TempDir::new();
+        let (from, to) = (tmp.0.join("a.jpg"), tmp.0.join("b.jpg"));
+        fs::write(&from, b"photo").unwrap();
+
+        let err = move_file_with(&from, &to, cross_device, |_, _, _| fs::write(&to, b"other"))
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&from).unwrap(), b"photo");
+        assert_eq!(fs::read(&to).unwrap(), b"other");
+        assert!(!copy_path(&to).exists());
+    }
+
+    #[test]
+    fn copy_path_is_a_hidden_sibling() {
+        assert_eq!(
+            copy_path(Path::new("/v/fix/.clip.mp4.fm-part")),
+            Path::new("/v/fix/..clip.mp4.fm-part.fm-copy")
+        );
     }
 
     #[test]
