@@ -53,8 +53,11 @@ describe("Watcher", () => {
     await tick();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     watcher.cleanup();
+    // cleanup cancels the running job asynchronously (it awaits the job id first): let that finish before the
+    // mocks are reset, or its invoke would get no promise from the reset mock
+    for (let i = 0; i < 10; i++) await tick();
     vi.useRealTimers();
     vi.resetAllMocks();
   });
