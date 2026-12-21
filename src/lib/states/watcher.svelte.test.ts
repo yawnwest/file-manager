@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { exists, lstat, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
+import { home } from "./home.svelte";
 import { Watcher } from "./watcher.svelte";
 import { VIDEO_EXTENSIONS } from "../constants";
 
@@ -79,6 +80,27 @@ describe("Watcher", () => {
     await watcher.apply();
     await drainAsync();
   }
+
+  describe("~ for the home folder", () => {
+    afterEach(() => {
+      home.dir = null;
+    });
+
+    it("watches and remembers the folder in the home folder for a path starting with ~/", async () => {
+      home.dir = "/Users/me";
+      const saveFolder = vi.fn(async () => {});
+      const w = new Watcher({ loadFolder: async () => "", saveFolder });
+      w.path = "~/in/";
+      await w.submit();
+      await drainAsync();
+
+      expect(w.path).toBe("~/in/"); // the field keeps what was typed
+      expect(w.watching).toBe(true);
+      expect(mockWatch).toHaveBeenCalledWith("/Users/me/in", expect.any(Function));
+      expect(saveFolder).toHaveBeenCalledWith("/Users/me/in");
+      w.cleanup();
+    });
+  });
 
   describe("submit (Enter and leaving the field)", () => {
     /** Each start (and restart) looks at the folder first */

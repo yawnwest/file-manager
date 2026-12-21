@@ -37,7 +37,7 @@
 
   async function moveAll() {
     const ok = await confirm(
-      `Move ${organizer.activeCount} of ${organizer.entryCount} entries to "${organizer.moveConfig.targetPath}"?`,
+      `Move ${organizer.activeCount} of ${organizer.entryCount} entries to "${organizer.moveTarget}"?`,
       {
         title: "Confirm move",
         kind: "warning",
