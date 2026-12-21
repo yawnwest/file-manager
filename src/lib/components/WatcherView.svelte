@@ -92,9 +92,9 @@
         id="watch-folder"
         placeholder="Enter a folder path and press Enter..."
         bind:value={watcher.path}
-        onchange={() => watcher.apply()}
+        onchange={() => watcher.submit()}
         onkeydown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Enter") void watcher.submit();
         }}
         class={{ invalid: !watcher.pathIsValid }}
         aria-invalid={!watcher.pathIsValid || undefined}
@@ -114,11 +114,9 @@
       </button>
       <span
         class={["status-badge", { active: watcher.watching, waiting: watcher.waitingForFolder }]}
-        title={watcher.waitingForFolder
-          ? "Watching starts as soon as the folder is there, e.g. when the drive is connected"
-          : undefined}
+        title={watcher.waitingForFolder ? "Watching starts as soon as the drive is connected" : undefined}
       >
-        {watcher.watching ? "● Watching" : watcher.waitingForFolder ? "◌ Waiting for folder" : "○ Stopped"}
+        {watcher.watching ? "● Watching" : watcher.waitingForFolder ? "◌ Waiting for drive" : "○ Stopped"}
       </span>
     </div>
     <p class="error path-error" aria-live="polite">{watcher.pathError}</p>
