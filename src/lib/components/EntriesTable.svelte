@@ -52,7 +52,7 @@
   $effect(() => {
     if (action !== "rename") return;
     const visible = virtualState.visible;
-    if (!organizer.renameConfig.renamePattern.includes("$<length>")) return;
+    if (!organizer.needsDuration) return;
     for (const entry of visible) {
       if (!entry.isFile) continue;
       if (!organizer.durationCache.has(entry.path)) {
@@ -121,7 +121,7 @@
                 {#if newName !== null}
                   <span class="new-name">{newName}</span>
                 {:else}
-                  {#if organizer.renameConfig.renamePattern.includes("$<length>")}
+                  {#if organizer.needsDuration}
                     {#if !entry.isFile}
                       <span class="no-match">Length placeholder only available for video files</span>
                     {:else if !isVideo}
