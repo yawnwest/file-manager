@@ -44,6 +44,22 @@ async fn move_file(from: String, to: String) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Moves a file within its volume and copies it to another volume, keeping the original, as Finder and Explorer do
+/// when dragging. Returns "moved" or "copied".
+#[tauri::command]
+async fn move_or_copy_file(from: String, to: String) -> Result<&'static str, String> {
+    let transfer = tauri::async_runtime::spawn_blocking(move || {
+        file_move::move_or_copy(std::path::Path::new(&from), std::path::Path::new(&to))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    Ok(match transfer {
+        file_move::Transfer::Moved => "moved",
+        file_move::Transfer::Copied => "copied",
+    })
+}
+
 /// Async with spawn_blocking: trashing many files takes a while and must not block the main thread.
 #[tauri::command]
 async fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
@@ -89,6 +105,7 @@ pub fn run() {
             file_browser::open_folder,
             write_tagged_files,
             move_file,
+            move_or_copy_file,
             move_to_trash
         ])
         .build(tauri::generate_context!())

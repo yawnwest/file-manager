@@ -1,15 +1,13 @@
-//! Moving files, also across volumes.
+//! Moving files, also across volumes, and placing them the way a file manager does when dragging.
 
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Moves the file `from` to `to`. Within a volume this is a plain rename. Across volumes, where rename fails,
-/// the file is copied (with its permissions, timestamps and, on macOS, extended attributes and creation date
-/// where the target supports them) under the name `copy_path(to)`, renamed to `to` once complete, and the source
-/// is removed after that. The copy never overwrites an existing target, and the source is kept if anything goes
-/// wrong.
+/// Moves the file `from` to `to`, also to another volume: there it is copied (see `move_or_copy`) and the source
+/// is removed once the copy is complete. Never overwrites an existing target across volumes, and the source is
+/// kept if anything goes wrong.
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file_with(from, to, |from, to| fs::rename(from, to), copy_metadata)
 }
@@ -20,12 +18,40 @@ fn move_file_with(
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
     copy_meta: impl Fn(&File, &File, &Metadata) -> io::Result<()>,
 ) -> io::Result<()> {
+    match move_or_copy_with(from, to, rename, copy_meta)? {
+        Transfer::Moved => Ok(()),
+        Transfer::Copied => fs::remove_file(from),
+    }
+}
+
+/// How `move_or_copy` placed the file.
+#[derive(Debug, PartialEq)]
+pub enum Transfer {
+    Moved,
+    Copied,
+}
+
+/// Puts the file `from` at `to` the way Finder and Explorer do when a file is dragged: within a volume it is
+/// moved (a plain rename), onto another volume it is copied and the original stays. The copy keeps permissions,
+/// timestamps and, on macOS, extended attributes and creation date where the target supports them; it is written
+/// under the name `copy_path(to)` and renamed to `to` once complete, and never overwrites an existing target.
+pub fn move_or_copy(from: &Path, to: &Path) -> io::Result<Transfer> {
+    move_or_copy_with(from, to, |from, to| fs::rename(from, to), copy_metadata)
+}
+
+fn move_or_copy_with(
+    from: &Path,
+    to: &Path,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+    copy_meta: impl Fn(&File, &File, &Metadata) -> io::Result<()>,
+) -> io::Result<Transfer> {
     match rename(from, to) {
+        Ok(()) => Ok(Transfer::Moved),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             copy_new(from, to, copy_meta)?;
-            fs::remove_file(from)
+            Ok(Transfer::Copied)
         }
-        result => result,
+        Err(e) => Err(e),
     }
 }
 
@@ -184,6 +210,45 @@ mod tests {
     /// Behaves like rename between two volumes.
     fn cross_device(_: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::CrossesDevices))
+    }
+
+    #[test]
+    fn move_or_copy_moves_within_a_volume() {
+        let tmp = TempDir::new();
+        let (from, to) = (tmp.0.join("a.mp4"), tmp.0.join("b.mp4"));
+        fs::write(&from, b"video").unwrap();
+
+        assert_eq!(move_or_copy(&from, &to).unwrap(), Transfer::Moved);
+
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"video");
+    }
+
+    #[test]
+    fn move_or_copy_copies_across_volumes_and_keeps_the_original() {
+        let tmp = TempDir::new();
+        let (from, to) = (tmp.0.join("a.mp4"), tmp.0.join("b.mp4"));
+        fs::write(&from, b"video").unwrap();
+
+        let transfer = move_or_copy_with(&from, &to, cross_device, copy_metadata).unwrap();
+
+        assert_eq!(transfer, Transfer::Copied);
+        assert_eq!(fs::read(&from).unwrap(), b"video");
+        assert_eq!(fs::read(&to).unwrap(), b"video");
+        assert!(!copy_path(&to).exists());
+    }
+
+    #[test]
+    fn move_or_copy_never_overwrites_across_volumes() {
+        let tmp = TempDir::new();
+        let (from, to) = (tmp.0.join("a.mp4"), tmp.0.join("b.mp4"));
+        fs::write(&from, b"video").unwrap();
+        fs::write(&to, b"other").unwrap();
+
+        assert!(move_or_copy_with(&from, &to, cross_device, copy_metadata).is_err());
+
+        assert_eq!(fs::read(&from).unwrap(), b"video");
+        assert_eq!(fs::read(&to).unwrap(), b"other");
     }
 
     #[test]

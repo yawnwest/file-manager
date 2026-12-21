@@ -810,7 +810,9 @@ describe("Watcher", () => {
       mockStat.mockResolvedValue(FILE);
       let finishCopy!: () => void;
       mockInvoke.mockImplementation((cmd: unknown) =>
-        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+        cmd === "move_or_copy_file"
+          ? new Promise<void>((resolve) => (finishCopy = resolve))
+          : Promise.resolve(undefined),
       );
       const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       await drainAsync();
@@ -836,7 +838,7 @@ describe("Watcher", () => {
     }
 
     function moveCalls() {
-      return mockInvoke.mock.calls.filter(([cmd]) => cmd === "move_file");
+      return mockInvoke.mock.calls.filter(([cmd]) => cmd === "move_or_copy_file" || cmd === "move_file");
     }
 
     it("moves dropped videos into the operation folder through a hidden partial file", async () => {
@@ -846,8 +848,8 @@ describe("Watcher", () => {
       const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.MOV"], "rotate_left");
       expect(failed).toEqual([]);
       expect(moveCalls()).toEqual([
-        ["move_file", { from: "/drop/a.mp4", to: "/test/rotate_left/.a.mp4.fm-part" }],
-        ["move_file", { from: "/drop/b.MOV", to: "/test/rotate_left/.b.MOV.fm-part" }],
+        ["move_or_copy_file", { from: "/drop/a.mp4", to: "/test/rotate_left/.a.mp4.fm-part" }],
+        ["move_or_copy_file", { from: "/drop/b.MOV", to: "/test/rotate_left/.b.MOV.fm-part" }],
       ]);
       expect(mockRename.mock.calls).toEqual([
         ["/test/rotate_left/.a.mp4.fm-part", "/test/rotate_left/a.mp4"],
@@ -861,7 +863,9 @@ describe("Watcher", () => {
       mockStat.mockResolvedValue(FILE);
       let finishCopy!: () => void;
       mockInvoke.mockImplementation((cmd: unknown) =>
-        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+        cmd === "move_or_copy_file"
+          ? new Promise<void>((resolve) => (finishCopy = resolve))
+          : Promise.resolve(undefined),
       );
       const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       await drainAsync();
@@ -884,7 +888,9 @@ describe("Watcher", () => {
       mockStat.mockResolvedValue(FILE);
       let finishCopy!: () => void;
       mockInvoke.mockImplementation((cmd: unknown) =>
-        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+        cmd === "move_or_copy_file"
+          ? new Promise<void>((resolve) => (finishCopy = resolve))
+          : Promise.resolve(undefined),
       );
       const first = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       await drainAsync();
@@ -904,15 +910,48 @@ describe("Watcher", () => {
       mockLstat.mockRejectedValue(new Error("not found"));
       mockStat.mockResolvedValue(FILE);
       mockInvoke.mockImplementation(async (cmd: unknown) => {
-        if (cmd === "move_file") copied = true;
+        if (cmd !== "move_or_copy_file") return undefined;
+        copied = true;
+        return "moved";
       });
       const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       expect(failed).toEqual([{ path: "/drop/a.mp4", message: "Already exists in fix/" }]);
       expect(moveCalls()).toEqual([
-        ["move_file", { from: "/drop/a.mp4", to: "/test/fix/.a.mp4.fm-part" }],
+        ["move_or_copy_file", { from: "/drop/a.mp4", to: "/test/fix/.a.mp4.fm-part" }],
         ["move_file", { from: "/test/fix/.a.mp4.fm-part", to: "/drop/a.mp4" }],
       ]);
       expect(mockRename).not.toHaveBeenCalled();
+    });
+
+    it("drops its copy when a file of the same name turned up while copying from another drive", async () => {
+      await setPath();
+      let copied = false;
+      mockExists.mockImplementation(
+        async (p) => (copied && String(p) === "/test/fix/a.mp4") || !String(p).includes("."),
+      );
+      mockLstat.mockRejectedValue(new Error("not found"));
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd: unknown) => {
+        if (cmd !== "move_or_copy_file") return undefined;
+        copied = true;
+        return "copied";
+      });
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "Already exists in fix/" }]);
+      // the original is still on the other drive: only the copy goes
+      expect(moveCalls()).toEqual([["move_or_copy_file", { from: "/drop/a.mp4", to: "/test/fix/.a.mp4.fm-part" }]]);
+      expect(vi.mocked(remove)).toHaveBeenCalledWith("/test/fix/.a.mp4.fm-part");
+      expect(mockRename).not.toHaveBeenCalled();
+    });
+
+    it("gives a copy from another drive its name like a moved file", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd: unknown) => (cmd === "move_or_copy_file" ? "copied" : undefined));
+      expect(await watcher.moveIntoFolder(["/Volumes/Other/a.mp4"], "fix")).toEqual([]);
+      expect(mockRename).toHaveBeenCalledWith("/test/fix/.a.mp4.fm-part", "/test/fix/a.mp4");
+      expect(vi.mocked(remove)).not.toHaveBeenCalled();
     });
 
     it("shows a dropped video as moving until it is in the operation folder", async () => {
@@ -921,7 +960,9 @@ describe("Watcher", () => {
       mockStat.mockResolvedValue(FILE);
       let finishMove!: () => void;
       mockInvoke.mockImplementation((cmd: unknown) =>
-        cmd === "move_file" ? new Promise<void>((resolve) => (finishMove = resolve)) : Promise.resolve(undefined),
+        cmd === "move_or_copy_file"
+          ? new Promise<void>((resolve) => (finishMove = resolve))
+          : Promise.resolve(undefined),
       );
       const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       await drainAsync();
@@ -940,7 +981,7 @@ describe("Watcher", () => {
       existing();
       mockStat.mockResolvedValue(FILE);
       mockInvoke.mockImplementation(async (cmd: unknown) => {
-        if (cmd === "move_file") throw "disk full";
+        if (cmd === "move_or_copy_file") throw "disk full";
       });
       await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       expect(watcher.log).toEqual([]);
@@ -951,7 +992,7 @@ describe("Watcher", () => {
       existing();
       mockStat.mockResolvedValue(FILE);
       mockInvoke.mockImplementation((cmd: unknown) =>
-        cmd === "move_file" ? new Promise<void>(() => {}) : Promise.resolve(undefined),
+        cmd === "move_or_copy_file" ? new Promise<void>(() => {}) : Promise.resolve(undefined),
       );
       void watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
       await drainAsync();
@@ -965,7 +1006,7 @@ describe("Watcher", () => {
       mockStat.mockResolvedValue(FILE);
       await watcher.moveIntoFolder(["D:\\drop\\clip.mp4"], "fix");
       expect(moveCalls()).toEqual([
-        ["move_file", { from: "D:\\drop\\clip.mp4", to: "C:/videos/fix/.clip.mp4.fm-part" }],
+        ["move_or_copy_file", { from: "D:\\drop\\clip.mp4", to: "C:/videos/fix/.clip.mp4.fm-part" }],
       ]);
       expect(mockRename).toHaveBeenCalledWith("C:/videos/fix/.clip.mp4.fm-part", "C:/videos/fix/clip.mp4");
     });
@@ -1002,7 +1043,7 @@ describe("Watcher", () => {
       existing();
       mockStat.mockResolvedValue(FILE);
       mockInvoke.mockImplementation(async (cmd, args) => {
-        if (cmd === "move_file" && (args as { from: string }).from === "/drop/a.mp4") throw "disk full";
+        if (cmd === "move_or_copy_file" && (args as { from: string }).from === "/drop/a.mp4") throw "disk full";
       });
       const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.mp4"], "fix");
       expect(failed).toEqual([{ path: "/drop/a.mp4", message: "disk full" }]);

@@ -15,16 +15,16 @@ export interface ChipDropDeps {
   measure(): Promise<void>;
   /** The operation chip at a drag-and-drop position; null where files cannot be dropped */
   chipAt(position: Position): Operation | null;
-  /** Moves the dropped files into the operation folder; returns those that were not moved */
+  /** Moves or copies the dropped files into the operation folder; returns those that were not added */
   move(paths: string[], operation: Operation): Promise<FailedMove[]>;
-  /** Shows the files that were not moved */
+  /** Shows the files that were not added */
   report(title: string, text: string): Promise<void>;
 }
 
-/** Title and text listing the files that were not moved, each by its name and the reason */
+/** Title and text listing the files that were not added, each by its name and the reason */
 export function failedMovesReport(failed: FailedMove[]): { title: string; text: string } {
   return {
-    title: failed.length === 1 ? "1 file was not moved" : `${failed.length} files were not moved`,
+    title: failed.length === 1 ? "1 file was not added" : `${failed.length} files were not added`,
     text: failed.map((f) => `${f.path.split(/[\\/]/).pop()}: ${f.message}`).join("\n"),
   };
 }
