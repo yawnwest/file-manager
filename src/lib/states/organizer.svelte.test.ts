@@ -204,6 +204,12 @@ describe("Organizer", () => {
       expect(organizer.entries.map((e) => e.path)).toEqual(["foo.txt"]);
     });
 
+    it("excludes AppleDouble ._ files by default", async () => {
+      mockReadDir.mockResolvedValue([file("._foo.txt"), file("foo.txt")]);
+      await triggerScan();
+      expect(organizer.entries.map((e) => e.path)).toEqual(["foo.txt"]);
+    });
+
     it("includes system files when excludeSystemFiles is off", async () => {
       organizer.filters.excludeSystemFiles = false;
       mockReadDir.mockResolvedValue([file(".DS_Store"), file("foo.txt")]);
@@ -731,6 +737,17 @@ describe("Organizer", () => {
           expect(mockInvoke).toHaveBeenCalledWith("move_to_trash", { paths: ["/test/dir/empty.txt"] });
           expect(organizer.entries[0].status).toEqual({ ok: false, message: "Not empty" });
         });
+      });
+
+      it("lists a folder whose only other content is an AppleDouble ._ file", async () => {
+        organizer.scanConfig.recursive = true;
+        mockReadDir.mockImplementation(async (p) =>
+          String(p) === "/test" ? [folder("dir")] : [file("empty.txt"), file("._empty.txt")],
+        );
+        mockIsEntryEmpty.mockImplementation(async (p) => String(p) === "/test/dir/empty.txt");
+        await triggerScan();
+
+        expect(organizer.entries.map((e) => e.path)).toEqual(["dir", "dir/empty.txt"]);
       });
 
       it("deletes a file that is still empty", async () => {

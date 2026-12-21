@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { exists, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
-import { isAppleDouble, isVideoPath, SYSTEM_FILES } from "../constants";
+import { isSystemFile, isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
 import type { JobProgress } from "../utils/progress";
@@ -393,7 +393,7 @@ export class Watcher {
     if (this._processing.has(key)) return;
     if (this._waiting.has(key)) return;
 
-    if (SYSTEM_FILES.has(filename) || isAppleDouble(filename)) return;
+    if (isSystemFile(filename)) return;
     if (!isVideoPath(filename)) return;
 
     try {

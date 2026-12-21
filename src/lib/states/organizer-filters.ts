@@ -1,4 +1,4 @@
-import { SYSTEM_FILES } from "../constants";
+import { isSystemFile } from "../constants";
 import { readDir, stat } from "@tauri-apps/plugin-fs";
 import type { FilterConfig } from "./organizer-types";
 
@@ -9,7 +9,7 @@ export async function isEntryEmpty(fullPath: string, isFile: boolean): Promise<b
       return (info.size ?? 0) === 0;
     } else {
       const children = await readDir(fullPath);
-      return children.every((c) => SYSTEM_FILES.has(c.name));
+      return children.every((c) => isSystemFile(c.name));
     }
   } catch {
     return false;
@@ -25,7 +25,7 @@ export function isEmptyAfterDeletion(
   childNames: string[],
   deletedPaths: ReadonlySet<string>,
 ): boolean {
-  return childNames.every((name) => SYSTEM_FILES.has(name) || deletedPaths.has(`${folderRelPath}/${name}`));
+  return childNames.every((name) => isSystemFile(name) || deletedPaths.has(`${folderRelPath}/${name}`));
 }
 
 export interface GlobMatcher {
@@ -162,7 +162,7 @@ export function matchesFilters(
 
   const name = relPath.split("/").pop()!;
 
-  if (f.excludeSystemFiles && SYSTEM_FILES.has(name)) return false;
+  if (f.excludeSystemFiles && isSystemFile(name)) return false;
 
   if (compiled.include.length > 0) {
     if (!compiled.include.some((r) => r.test(relPath))) return false;

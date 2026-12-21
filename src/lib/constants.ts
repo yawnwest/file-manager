@@ -17,6 +17,11 @@ export function isAppleDouble(name: string): boolean {
   return name.startsWith("._");
 }
 
+/** Whether `name` is a file the OS creates on its own: a listed system file or an AppleDouble `._` file. */
+export function isSystemFile(name: string): boolean {
+  return SYSTEM_FILES.has(name) || isAppleDouble(name);
+}
+
 export const VIDEO_EXTENSIONS = [
   "3gp",
   "avi",
