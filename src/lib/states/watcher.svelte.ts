@@ -27,8 +27,13 @@ export interface LogEntry {
 export const SUBFOLDERS: Operation[] = ["rotate_left", "rotate_right", "fix"];
 /** ffmpeg writes here first; named for the app so that clearing it never hits a user's own tmp folder */
 const TMP_DIR = ".fm-tmp";
-/** Warning of `process_video` (watcher.rs) when the input was replaced or changed during processing */
-const INPUT_CHANGED = "Input changed during processing, not deleted";
+/** Result of `process_video` (watcher.rs) */
+interface ProcessResult {
+  /** For the log, e.g. that the input could not be deleted */
+  warning: string | null;
+  /** The input was replaced or changed while processed: the backend kept it, and it still needs processing */
+  requeue: boolean;
+}
 const WORK_FOLDERS: string[] = [...SUBFOLDERS, "output", TMP_DIR];
 /** How often a missing folder is looked for, and a watched one checked to be still there */
 const RECHECK_MS = 3000;
@@ -157,13 +162,7 @@ export class Watcher {
 
   private async _applyPathChange() {
     const gen = ++this._generation;
-
-    this._stopWatching();
-    void this.cancelCurrent();
-    this.log = [];
-    this._queue = [];
-    this._processing.clear();
-    this._waiting.clear();
+    this._stopAll({ keepFinished: false });
     this.ffmpegError = "";
     this._waitingForFolder = false;
 
@@ -248,15 +247,23 @@ export class Watcher {
    */
   private _folderLost(path: string) {
     const gen = ++this._generation;
-    void this.cancelCurrent();
-    this._stopWatching();
-    this.log = this.log.filter((e) => e.status === "done" || e.status === "error");
-    this._queue = [];
-    this._processing.clear();
-    this._waiting.clear();
+    this._stopAll({ keepFinished: true });
     this._pathError = "Folder not available";
     this._waitingForFolder = true;
     this._recheck(path, gen);
+  }
+
+  /**
+   * Stops watching and processing: cancels the running job and forgets the queued and pending files. The log
+   * keeps the finished entries if asked to, and loses the others.
+   */
+  private _stopAll({ keepFinished }: { keepFinished: boolean }) {
+    void this.cancelCurrent();
+    this._stopWatching();
+    this.log = keepFinished ? this.log.filter((e) => e.status === "done" || e.status === "error") : [];
+    this._queue = [];
+    this._processing.clear();
+    this._waiting.clear();
   }
 
   /** Empties the app's own working folder; never touches folders the app did not create. */
@@ -503,7 +510,6 @@ export class Watcher {
       this._currentEntry = null;
       return;
     }
-    this._running = true;
     this._currentEntry = entry;
     const jobId = invoke<number>("new_video_job");
     this._currentJobId = jobId;
@@ -519,7 +525,7 @@ export class Watcher {
     let requeue = false;
     try {
       const base = this._activePath;
-      const warning = await invoke<string | null>("process_video", {
+      const result = await invoke<ProcessResult>("process_video", {
         jobId: await jobId,
         input: entry.filePath,
         operation: entry.operation,
@@ -528,8 +534,8 @@ export class Watcher {
         onProgress,
       });
       entry.status = "done";
-      if (warning) entry.message = warning;
-      requeue = warning === INPUT_CHANGED;
+      if (result.warning) entry.message = result.warning;
+      requeue = result.requeue;
     } catch (e) {
       entry.status = "error";
       entry.message = errMsg(e);
@@ -625,14 +631,11 @@ export class Watcher {
     const key = fileKey(entry.operation, entry.filename);
     if (this._processing.has(key)) return;
     this._processing.add(key);
-    try {
-      const info = await stat(entry.filePath);
-      if (!info.isFile) {
-        this._processing.delete(key);
-        entry.message = "File no longer exists";
-        return;
-      }
-    } catch {
+    const isFile = await stat(entry.filePath).then(
+      (info) => info.isFile,
+      () => false,
+    );
+    if (!isFile) {
       this._processing.delete(key);
       entry.message = "File no longer exists";
       return;
