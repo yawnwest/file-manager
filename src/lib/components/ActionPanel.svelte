@@ -1,34 +1,34 @@
 <script lang="ts">
-  import type { Action, Organizer } from "../states/organizer.svelte";
+  import type { Organizer } from "../states/organizer.svelte";
+  import { LENGTH_PLACEHOLDER } from "../states/organizer-rename";
+  import { matchPatternSnippets } from "./action-panel-snippets";
   import Icon from "./Icon.svelte";
 
   let {
-    action = $bindable<Action>(),
     organizer,
-    disabled,
-    disabledExecute,
     onDeleteAll,
     onMoveAll,
     onRenameAll,
     onOpenMoveTarget,
     onWriteTaggedFiles,
-    disabledWrite,
     writingTags,
     writeTagsResult,
   }: {
-    action: Action;
     organizer: Organizer;
-    disabled: boolean;
-    disabledExecute: boolean;
     onDeleteAll: () => void;
     onMoveAll: () => void;
     onRenameAll: () => void;
     onOpenMoveTarget: () => void;
     onWriteTaggedFiles: () => void;
-    disabledWrite: boolean;
     writingTags: boolean;
     writeTagsResult: { written: number; unchanged: number; deleted: number } | null;
   } = $props();
+
+  /** The settings cannot change while an operation runs */
+  const disabled = $derived(organizer.isExecuting);
+  /** Operations need a settled list (see Organizer.canExecute) */
+  const disabledExecute = $derived(!organizer.canExecute);
+  const disabledWrite = $derived(!organizer.path || writingTags);
 
   const IS_MACOS = navigator.userAgent.includes("Mac OS X");
 
@@ -60,31 +60,28 @@
     insertAt(input, get, set, snippet);
   }
 
-  import { matchPatternSnippets as matchPatternSnippetDefinitions } from "./action-panel-snippets";
-
-  const renamePatternSnippets = ["$<filename>", "$<length>"];
-  const matchPatternSnippets = matchPatternSnippetDefinitions;
+  const renamePatternSnippets = ["$<filename>", LENGTH_PLACEHOLDER];
 </script>
 
 <section class="action-config">
   <div class="action-row">
     <label>
-      <input type="radio" bind:group={action} value="delete" {disabled} /> Delete
+      <input type="radio" bind:group={organizer.action} value="delete" {disabled} /> Delete
     </label>
     <label>
-      <input type="radio" bind:group={action} value="move" {disabled} /> Move
+      <input type="radio" bind:group={organizer.action} value="move" {disabled} /> Move
     </label>
     <label>
-      <input type="radio" bind:group={action} value="rename" {disabled} /> Rename
+      <input type="radio" bind:group={organizer.action} value="rename" {disabled} /> Rename
     </label>
   </div>
-  {#if action === "delete"}
+  {#if organizer.action === "delete"}
     <div class="action-execute">
       <button class="btn-danger" onclick={onDeleteAll} disabled={disabledExecute || organizer.activeCount === 0}>
         Delete all
       </button>
     </div>
-  {:else if action === "move"}
+  {:else if organizer.action === "move"}
     <div class="action-options">
       <div class="field">
         <label for="move-target">Target</label>
@@ -120,7 +117,7 @@
         Move all
       </button>
     </div>
-  {:else if action === "rename"}
+  {:else if organizer.action === "rename"}
     <div class="action-options">
       <div class="field-group">
         <div class="field">
