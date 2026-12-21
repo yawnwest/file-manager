@@ -90,6 +90,12 @@ describe("Organizer", () => {
       expect(organizer.renamePatternError).not.toBe("");
     });
 
+    it("names a group name used twice instead of the engine's message", () => {
+      organizer.renameConfig.matchPattern = "(?<episode>S\\d\\dE\\d\\d)(?<episode>S\\d\\dE\\d\\d)";
+      flushSync();
+      expect(organizer.renamePatternError).toBe('The group name "episode" is used more than once');
+    });
+
     it("reports unsafe patterns", () => {
       organizer.renameConfig.matchPattern = "(a+)+";
       flushSync();

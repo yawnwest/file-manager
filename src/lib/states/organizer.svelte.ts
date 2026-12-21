@@ -6,7 +6,7 @@ import { compileGlob } from "./organizer-filters";
 import { VideoDurations } from "./organizer-durations.svelte";
 import { moveEntries, renameEntries, trashEntries } from "./organizer-operations";
 import { scanFolder, sortEntries } from "./organizer-scan";
-import { computeNewName, LENGTH_PLACEHOLDER } from "./organizer-rename";
+import { computeNewName, LENGTH_PLACEHOLDER, patternError } from "./organizer-rename";
 import { defaultFilters, defaultRenameConfig, type Profile, type ProfileSection } from "./organizer-profiles";
 import type { Action, Entry, FilterConfig, MoveConfig, RenameConfig, ScanConfig, State } from "./organizer-types";
 
@@ -49,7 +49,7 @@ export class Organizer {
       if (!safeRegex(regex)) return { regex: null, error: "Pattern may cause performance issues" };
       return { regex, error: "" };
     } catch (e) {
-      return { regex: null, error: errMsg(e) };
+      return { regex: null, error: patternError(this.renameConfig.matchPattern, e) };
     }
   });
   readonly renamePatternError = $derived(this._renameRegexResult.error);
