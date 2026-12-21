@@ -1,4 +1,5 @@
 import { isVideoPath } from "../constants";
+import { errMsg } from "../utils/errors";
 import type { Entry } from "./organizer-types";
 
 /** The rename pattern's placeholder for a video's length */
@@ -123,4 +124,30 @@ export function groupByDepthDeepestFirst<T>(items: readonly T[], pathOf: (item: 
  */
 export function groupNames(matchPattern: string): string[] {
   return [...new Set([...matchPattern.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]))];
+}
+
+/**
+ * The message for a match pattern that does not compile. A group name used twice (e.g. after clicking a snippet
+ * button twice) is named, but only when it is the cause: the pattern must compile once the repeated name is
+ * changed, since a name may appear in two alternatives (`(?<y>a)|(?<y>b)`). Otherwise the engine's message.
+ */
+export function patternError(matchPattern: string, error: unknown): string {
+  const names = [...matchPattern.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]);
+  for (const name of new Set(names.filter((n, i) => names.indexOf(n) !== i))) {
+    let seen = 0;
+    const renamed = matchPattern.replace(new RegExp(`\\(\\?<${name}>`, "g"), (group) =>
+      seen++ === 0 ? group : `(?<${name}_${seen}_>`,
+    );
+    if (compiles(renamed)) return `The group name "${name}" is used more than once`;
+  }
+  return errMsg(error);
+}
+
+function compiles(pattern: string): boolean {
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
 }

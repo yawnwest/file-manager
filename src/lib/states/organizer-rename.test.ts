@@ -3,6 +3,7 @@ import { isVideoPath } from "../constants";
 import {
   applyRename,
   groupNames,
+  patternError,
   computeNewName,
   formatDuration,
   groupByDepthDeepestFirst,
@@ -241,4 +242,26 @@ describe("groupNames", () => {
   // the snippet buttons are keyed by name: a name listed twice crashed the page ("500 Internal Error")
   it("lists a name only once, even if the pattern (invalidly) uses it twice", () =>
     expect(groupNames("(?<episode>S\\d\\dE\\d\\d)(?<episode>S\\d\\dE\\d\\d)")).toEqual(["episode"]));
+});
+
+describe("patternError", () => {
+  function errorOf(pattern: string): string {
+    try {
+      new RegExp(pattern);
+    } catch (e) {
+      return patternError(pattern, e);
+    }
+    throw new Error(`"${pattern}" compiles`);
+  }
+
+  it("names a group name that is used more than once, e.g. after clicking a snippet button twice", () =>
+    expect(errorOf("(?<episode>S\\d\\dE\\d\\d)(?<episode>S\\d\\dE\\d\\d)")).toBe(
+      'The group name "episode" is used more than once',
+    ));
+  it("names the duplicate among other groups", () =>
+    expect(errorOf("(?<show>.+) (?<n>\\d+) (?<n>\\d+)")).toBe('The group name "n" is used more than once'));
+  it("keeps the engine's message for other errors", () =>
+    expect(errorOf("[invalid")).toMatch(/^Invalid regular expression/));
+  it("keeps the engine's message when a name is repeated but something else is wrong", () =>
+    expect(errorOf("(?<y>a)|(?<y>b)[")).toMatch(/^Invalid regular expression/));
 });

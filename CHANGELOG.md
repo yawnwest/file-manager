@@ -28,7 +28,7 @@
 
 ### Fixed
 
-- Rename: clicking a pattern button twice (e.g. `S01E01`) crashed the window with "500 Internal Error". The pattern's duplicate group name is now only reported as an invalid pattern.
+- Rename: clicking a pattern button twice (e.g. `S01E01`) crashed the window with "500 Internal Error". The pattern is now reported as `The group name "episode" is used more than once` instead.
 - Watcher: when ffmpeg lacks the encoder a video needs (e.g. Theora `.ogv` with an ffmpeg built without libtheora, as the current Homebrew one), the log names the missing encoder instead of only "Encoder not found".
 - Watcher: after the window was reloaded, ffmpeg jobs of the previous page kept running, and the same video could be processed by several ffmpeg at once that wrote to the same file and never finished. Such jobs are now stopped before the watcher starts a new one, also when the app itself was killed (crash, force quit): it records the ffmpeg processes it starts and stops those of a previous run at the next start.
 - Watcher: ignores the hidden `._` files macOS writes next to videos on USB sticks and other FAT/exFAT drives; they ended in `.mkv` etc. and were queued as videos.
