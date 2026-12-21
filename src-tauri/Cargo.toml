@@ -1,6 +1,6 @@
 [package]
 name = "file-manager"
-version = "0.7.0"
+version = "0.8.0"
 description = "A cross-platform file manager built with Tauri and SvelteKit"
 authors = ["yawn west"]
 edition = "2024"
