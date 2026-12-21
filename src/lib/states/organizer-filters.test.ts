@@ -1,13 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { readDir } from "@tauri-apps/plugin-fs";
+import { describe, expect, it, vi } from "vitest";
 import {
   compileGlob,
   isEmptyAfterDeletion,
+  isEntryEmpty,
   isOrphan,
   isOrphanFile,
   matchesFilters,
   normalizeOrphanBase,
 } from "./organizer-filters";
 import type { FilterConfig } from "./organizer-types";
+
+vi.mock("@tauri-apps/plugin-fs", () => ({ readDir: vi.fn(), stat: vi.fn() }));
 
 function compiled(includes: string[], excludes: string[]) {
   return {
@@ -319,6 +323,10 @@ describe("matchesFilters", () => {
       expect(matchesFilters("a/.DS_Store", true, filters({ excludeSystemFiles: true }), compiled([], []))).toBe(false));
     it("regular file passes", () =>
       expect(matchesFilters("foo.ts", true, filters({ excludeSystemFiles: true }), compiled([], []))).toBe(true));
+    it("AppleDouble ._ file fails", () =>
+      expect(matchesFilters("a/._clip.mp4", true, filters({ excludeSystemFiles: true }), compiled([], []))).toBe(
+        false,
+      ));
     it("system file fails even if include matches", () =>
       expect(
         matchesFilters(".DS_Store", true, filters({ excludeSystemFiles: true }), compiled(["*.DS_Store"], [])),
@@ -333,9 +341,26 @@ describe("isEmptyAfterDeletion", () => {
   it("ignores system files", () =>
     expect(isEmptyAfterDeletion("dir", ["a.txt", ".DS_Store"], new Set(["dir/a.txt"]))).toBe(true));
 
+  it("ignores AppleDouble ._ files", () =>
+    expect(isEmptyAfterDeletion("dir", ["a.txt", "._a.txt"], new Set(["dir/a.txt"]))).toBe(true));
+
   it("is false when a child stays", () =>
     expect(isEmptyAfterDeletion("dir", ["a.txt", "keep.txt"], new Set(["dir/a.txt"]))).toBe(false));
 
   it("only counts children of this folder", () =>
     expect(isEmptyAfterDeletion("dir", ["a.txt"], new Set(["other/a.txt", "dir/sub/a.txt"]))).toBe(false));
+});
+
+describe("isEntryEmpty", () => {
+  const child = (name: string) => ({ name, isFile: true, isDirectory: false, isSymlink: false });
+
+  it("counts a folder with only system files as empty", async () => {
+    vi.mocked(readDir).mockResolvedValue([child(".DS_Store"), child("._clip.mp4")]);
+    expect(await isEntryEmpty("/dir", false)).toBe(true);
+  });
+
+  it("does not count a folder with a regular file as empty", async () => {
+    vi.mocked(readDir).mockResolvedValue([child("._clip.mp4"), child("clip.mp4")]);
+    expect(await isEntryEmpty("/dir", false)).toBe(false);
+  });
 });

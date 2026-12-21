@@ -1,4 +1,4 @@
-import { isVideoPath, SYSTEM_FILES } from "../constants";
+import { isSystemFile, isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
 import { readDir, rename, stat } from "@tauri-apps/plugin-fs";
@@ -680,7 +680,7 @@ export class Organizer {
       if (requestId !== this.requestId) return false;
 
       const entryRelPath = relPath ? `${relPath}/${entry.name}` : entry.name;
-      const isSystem = SYSTEM_FILES.has(entry.name);
+      const isSystem = isSystemFile(entry.name);
       let entryWillBeDeleted = false;
       if (this._compiledPatterns.exclude.some((r) => r.test(entryRelPath))) found.excluded = true;
 
