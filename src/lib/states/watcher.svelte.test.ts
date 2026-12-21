@@ -1014,13 +1014,24 @@ describe("Watcher", () => {
   describe("folder not available", () => {
     const RECHECK = 3000;
 
-    it("waits for a missing folder and starts watching once it appears", async () => {
+    /** The stick is not connected: neither it nor the folder on it exist. */
+    function unplugged() {
+      mockExists.mockResolvedValue(false);
       mockStat.mockRejectedValue(new Error("No such file or directory"));
-      await setPath("/drive/videos");
+    }
+
+    function pluggedIn() {
+      mockExists.mockResolvedValue(true);
+      mockStat.mockResolvedValue(DIRECTORY);
+    }
+
+    it("waits for a folder on a drive that is not connected and starts watching once it appears", async () => {
+      unplugged();
+      await setPath("/Volumes/Stick/videos");
       expect(watcher.waitingForFolder).toBe(true);
       expect(watcher.watching).toBe(false);
 
-      mockStat.mockResolvedValue(DIRECTORY);
+      pluggedIn();
       await drainAsync(RECHECK);
       expect(watcher.waitingForFolder).toBe(false);
       expect(watcher.watching).toBe(true);
@@ -1028,8 +1039,8 @@ describe("Watcher", () => {
     });
 
     it("stops waiting when the field is cleared", async () => {
-      mockStat.mockRejectedValue(new Error("No such file or directory"));
-      await setPath("/drive/videos");
+      unplugged();
+      await setPath("/Volumes/Stick/videos");
       await setPath("");
       expect(watcher.waitingForFolder).toBe(false);
 
@@ -1045,7 +1056,7 @@ describe("Watcher", () => {
     });
 
     it("waits again when the watched folder disappears, and resumes when it is back", async () => {
-      await setPath("/drive/videos");
+      await setPath("/Volumes/Stick/videos");
       expect(watcher.watching).toBe(true);
 
       mockExists.mockResolvedValue(false);
@@ -1064,11 +1075,11 @@ describe("Watcher", () => {
     });
 
     it("keeps finished entries but drops pending ones when the folder disappears", async () => {
-      await setPath("/drive/videos");
+      await setPath("/Volumes/Stick/videos");
       watcher.log = [
-        { id: 1, filename: "a.mp4", filePath: "/drive/videos/fix/a.mp4", operation: "fix", status: "done" },
-        { id: 2, filename: "b.mp4", filePath: "/drive/videos/fix/b.mp4", operation: "fix", status: "error" },
-        { id: 3, filename: "c.mp4", filePath: "/drive/videos/fix/c.mp4", operation: "fix", status: "queued" },
+        { id: 1, filename: "a.mp4", filePath: "/Volumes/Stick/videos/fix/a.mp4", operation: "fix", status: "done" },
+        { id: 2, filename: "b.mp4", filePath: "/Volumes/Stick/videos/fix/b.mp4", operation: "fix", status: "error" },
+        { id: 3, filename: "c.mp4", filePath: "/Volumes/Stick/videos/fix/c.mp4", operation: "fix", status: "queued" },
       ];
       mockExists.mockResolvedValue(false);
       mockStat.mockRejectedValue(new Error("No such file or directory"));
@@ -1077,20 +1088,65 @@ describe("Watcher", () => {
     });
 
     it("starts the saved folder of a drive that is connected only after the app started", async () => {
-      mockStat.mockRejectedValue(new Error("No such file or directory"));
-      const restored = new Watcher({ loadFolder: async () => "/drive/videos", saveFolder: async () => {} });
+      unplugged();
+      const restored = new Watcher({ loadFolder: async () => "/Volumes/Stick/videos", saveFolder: async () => {} });
       await restored.restore();
       await drainAsync();
       expect(restored.waitingForFolder).toBe(true);
 
-      mockStat.mockResolvedValue(DIRECTORY);
+      pluggedIn();
       await drainAsync(RECHECK);
       expect(restored.watching).toBe(true);
       restored.cleanup();
     });
 
+    it("reports a mistyped folder on the system disk instead of waiting for it", async () => {
+      mockExists.mockImplementation(async (p) => String(p) !== "/Users/me/Vidoes");
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await setPath("/Users/me/Vidoes");
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.pathError).toBe("Folder not found");
+
+      mockStat.mockClear();
+      await drainAsync(RECHECK * 2);
+      expect(mockStat).not.toHaveBeenCalled();
+    });
+
+    it("reports a mistyped folder on a connected drive instead of waiting for it", async () => {
+      mockExists.mockImplementation(async (p) => String(p) === "/Volumes/Stick");
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await setPath("/Volumes/Stick/vidoes");
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.pathError).toBe("Folder not found");
+    });
+
+    it("reports the folder as not found when the drive it waited for has no such folder", async () => {
+      unplugged();
+      await setPath("/Volumes/Stick/videos");
+      expect(watcher.waitingForFolder).toBe(true);
+
+      mockExists.mockImplementation(async (p) => String(p) === "/Volumes/Stick");
+      await drainAsync(RECHECK);
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.pathError).toBe("Folder not found");
+    });
+
+    it("reports a watched folder that was deleted or renamed while its drive stays connected", async () => {
+      await setPath("/Volumes/Stick/videos");
+      expect(watcher.watching).toBe(true);
+
+      mockExists.mockImplementation(async (p) => String(p) === "/Volumes/Stick");
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await drainAsync(RECHECK * 2);
+      expect(watcher.watching).toBe(false);
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.pathError).toBe("Folder not found");
+    });
+
     it("processes the videos that were pending once the folder is back", async () => {
-      mockReadDir.mockImplementation(async (p) => (String(p) === "/drive/videos/fix" ? [fileEntry("clip.mp4")] : []));
+      mockReadDir.mockImplementation(async (p) =>
+        String(p) === "/Volumes/Stick/videos/fix" ? [fileEntry("clip.mp4")] : [],
+      );
       const present = (p: string | URL) => Promise.resolve(p.toString().endsWith(".mp4") ? FILE : DIRECTORY);
       mockStat.mockImplementation(present);
       let cancel: (() => void) | null = null;
@@ -1100,7 +1156,7 @@ describe("Watcher", () => {
         if (cmd === "cancel_video") cancel?.();
         return Promise.resolve(undefined);
       });
-      await setPath("/drive/videos");
+      await setPath("/Volumes/Stick/videos");
       expect(watcher.log.map((e) => e.status)).toEqual(["processing"]);
 
       // the drive is ejected

@@ -4,6 +4,7 @@ import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isSystemFile, isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
 import { pathExists } from "../utils/fs";
+import { volumeRoot } from "../utils/volume-root";
 import type { JobProgress } from "../utils/progress";
 import { interruptedMove, partialName } from "./watcher-moves";
 import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
@@ -163,8 +164,9 @@ export class Watcher {
   }
 
   /**
-   * Starts watching `path` when it is a folder. While it is missing (e.g. on a drive that is not connected), it
-   * is looked for again every few seconds; once watching, it is checked that the folder is still there.
+   * Starts watching `path` when it is a folder. While the drive it is on is not connected, it is looked for again
+   * every few seconds; a folder missing on a drive that is there (or on the system disk) is reported as not found.
+   * Once watching, it is checked that the folder is still there.
    */
   private async _connect(path: string, gen: number) {
     try {
@@ -175,7 +177,14 @@ export class Watcher {
         return;
       }
     } catch (e) {
+      const driveMissing = await this._isDriveMissing(path);
       if (gen !== this._generation) return;
+      if (!driveMissing) {
+        // on a drive that is there (or the system disk) a missing folder will not appear by itself: a typo
+        this._pathError = (await exists(path).catch(() => false)) ? errMsg(e) : "Folder not found";
+        this._waitingForFolder = false;
+        return;
+      }
       this._pathError = errMsg(e);
       this._waitingForFolder = true;
       this._recheck(path, gen);
@@ -193,6 +202,12 @@ export class Watcher {
     if (gen !== this._generation || !this._watching) return;
     this._saveFolder(path);
     this._recheck(path, gen);
+  }
+
+  /** Whether `path` is on a removable or network drive that is not connected now. */
+  private async _isDriveMissing(path: string): Promise<boolean> {
+    const root = volumeRoot(path);
+    return root !== null && !(await exists(root).catch(() => false));
   }
 
   /** Waiting: looks for the folder again. Watching: checks that it is still there (a drive can be ejected). */
