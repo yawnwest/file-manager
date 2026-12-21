@@ -116,3 +116,11 @@ export function groupByDepthDeepestFirst<T>(items: readonly T[], pathOf: (item: 
   }
   return [...byDepth].sort(([a], [b]) => b - a).map(([, level]) => level);
 }
+
+/**
+ * The names of the named groups in a match pattern, for the `$<name>` snippets; each name once, also when the
+ * pattern (invalidly) uses it twice, e.g. after clicking a snippet button twice.
+ */
+export function groupNames(matchPattern: string): string[] {
+  return [...new Set([...matchPattern.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]))];
+}
