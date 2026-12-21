@@ -15,6 +15,9 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+  Channel: class {
+    onmessage: (message: unknown) => void = () => {};
+  },
 }));
 
 import { exists, lstat, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
@@ -1121,6 +1124,30 @@ describe("Watcher", () => {
       expect(mockInvoke).toHaveBeenCalledWith("new_video_job");
       expect(fresh.log.map((e) => e.status)).toEqual(["processing"]);
       fresh.cleanup();
+    });
+  });
+
+  describe("progress", () => {
+    type Progress = { processed: number; total: number | null };
+
+    it("keeps the progress ffmpeg reports on the entry being processed", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p).endsWith("/fix") ? [fileEntry("clip.mp4")] : []));
+      mockStat.mockImplementation((path: string | URL) =>
+        Promise.resolve(path.toString().endsWith(".mp4") ? FILE : DIRECTORY),
+      );
+      let channel!: { onmessage: (p: Progress) => void };
+      mockInvoke.mockImplementation((cmd: unknown, args: unknown) => {
+        if (cmd !== "process_video") return Promise.resolve(undefined);
+        channel = (args as { onProgress: typeof channel }).onProgress;
+        return new Promise(() => {});
+      });
+      const before = Date.now();
+      await setPath("/videos");
+      expect(watcher.log[0].progress).toBeUndefined();
+
+      channel.onmessage({ processed: 30, total: 120 });
+      expect(watcher.log[0].progress).toMatchObject({ processed: 30, total: 120 });
+      expect(watcher.log[0].progress!.startedAt).toBeGreaterThanOrEqual(before);
     });
   });
 });
