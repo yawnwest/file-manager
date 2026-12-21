@@ -1,5 +1,7 @@
 include!(concat!(env!("OUT_DIR"), "/dep_licenses.rs"));
 
+mod ffmpeg_pids;
+mod file_browser;
 mod file_move;
 mod profiles_folder;
 mod trash_paths;
@@ -82,7 +84,9 @@ pub fn run() {
             watcher::new_video_job,
             watcher::process_video,
             watcher::cancel_video,
+            watcher::cancel_all_videos,
             watcher::get_video_duration,
+            file_browser::open_folder,
             write_tagged_files,
             move_file,
             move_to_trash
@@ -97,6 +101,14 @@ pub fn run() {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // before the page loads, so the watcher's first job never runs next to an ffmpeg a killed app left behind
+    // (best effort: without a cache folder the app runs as before)
+    if let Ok(cache_dir) = app.path().app_cache_dir() {
+        let pid_records = ffmpeg_pids::PidRecords::new(cache_dir.join("ffmpeg-pids"));
+        pid_records.stop_orphans(&ffmpeg_pids::OsProcesses);
+        app.state::<watcher::Jobs>().set_pid_records(pid_records);
+    }
+
     let product_name = tauri_product_name();
     let authors = env!("CARGO_PKG_AUTHORS")
         .split(':')

@@ -16,7 +16,11 @@ const CANCELLED: &str = "Cancelled";
 /// `process_video` or ffmpeg starts (e.g. while ffprobe still runs) is not lost: the job then stops before
 /// spawning ffmpeg or deleting its input. A cancel for a finished job is ignored.
 #[derive(Default)]
-pub struct Jobs(Mutex<JobsInner>);
+pub struct Jobs {
+    inner: Mutex<JobsInner>,
+    /// Where the running ffmpeg processes are recorded, see `ffmpeg_pids`; set once at startup
+    pid_records: std::sync::OnceLock<crate::ffmpeg_pids::PidRecords>,
+}
 
 #[derive(Default)]
 struct JobsInner {
@@ -29,7 +33,23 @@ struct JobsInner {
 
 impl Jobs {
     fn lock(&self) -> std::sync::MutexGuard<'_, JobsInner> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_pid_records(&self, records: crate::ffmpeg_pids::PidRecords) {
+        let _ = self.pid_records.set(records);
+    }
+
+    fn record_pid(&self, pid: u32) {
+        if let Some(records) = self.pid_records.get() {
+            records.record(pid);
+        }
+    }
+
+    fn forget_pid(&self, pid: Option<u32>) {
+        if let (Some(records), Some(pid)) = (self.pid_records.get(), pid) {
+            records.forget(pid);
+        }
     }
 
     /// A new job id, never handed out before while the app runs.
@@ -64,19 +84,38 @@ impl Jobs {
             return false;
         }
         inner.running.insert(job, pid);
+        drop(inner);
+        self.record_pid(pid);
         true
     }
 
     fn unregister(&self, job: u64) {
-        self.lock().running.remove(&job);
+        let pid = self.lock().running.remove(&job);
+        self.forget_pid(pid);
     }
 
     /// Forgets the job once `process_video` returns.
     fn finish(&self, job: u64) {
         let mut inner = self.lock();
         inner.active.remove(&job);
-        inner.running.remove(&job);
+        let pid = inner.running.remove(&job);
         inner.cancelled.remove(&job);
+        drop(inner);
+        self.forget_pid(pid);
+    }
+
+    /// Cancels every job handed out and not finished yet, killing the running ffmpeg processes.
+    fn cancel_all(&self) {
+        let mut inner = self.lock();
+        let active: Vec<u64> = inner.active.iter().copied().collect();
+        inner.cancelled.extend(active);
+        for &pid in inner.running.values() {
+            kill_pid(pid);
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.lock().active.is_empty()
     }
 
     pub fn kill_all(&self) {
@@ -349,6 +388,33 @@ pub async fn new_video_job(jobs: State<'_, Jobs>) -> Result<u64, String> {
     Ok(jobs.allocate())
 }
 
+/// Waits until no job is active any more; false if that takes longer than `limit`.
+async fn wait_until_idle(jobs: &Jobs, limit: Duration) -> bool {
+    timeout(limit, async {
+        while !jobs.is_idle() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// How long `cancel_all_videos` waits for the cancelled jobs to clean up.
+const CANCEL_ALL_LIMIT: Duration = Duration::from_secs(10);
+
+/// Cancels the jobs of a previous page (a reload, or a module swapped during development) and waits until they
+/// have cleaned up: a cancelled job deletes its temporary output, which must not hit the next job's file of the
+/// same name. The window has one watcher, so a job still running when a new one starts has nobody to report to.
+#[tauri::command]
+pub async fn cancel_all_videos(jobs: State<'_, Jobs>) -> Result<(), String> {
+    jobs.cancel_all();
+    if wait_until_idle(&jobs, CANCEL_ALL_LIMIT).await {
+        Ok(())
+    } else {
+        Err("Video jobs of the previous page did not stop".to_string())
+    }
+}
+
 #[tauri::command]
 pub async fn cancel_video(job_id: u64, jobs: State<'_, Jobs>) -> Result<(), String> {
     jobs.cancel(job_id);
@@ -374,14 +440,14 @@ pub async fn get_video_duration(path: String) -> Result<f64, String> {
 }
 
 #[cfg(unix)]
-fn kill_pid(pid: u32) {
+pub(crate) fn kill_pid(pid: u32) {
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGTERM);
     }
 }
 
 #[cfg(windows)]
-fn kill_pid(pid: u32) {
+pub(crate) fn kill_pid(pid: u32) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
@@ -623,6 +689,60 @@ mod tests {
         jobs.finish(3);
         assert!(!jobs.is_cancelled(3));
         assert!(jobs.lock().running.is_empty());
+    }
+
+    #[test]
+    fn jobs_record_a_running_ffmpeg_until_the_job_finishes() {
+        let dir = std::env::temp_dir().join(format!("fm-jobs-pids-{}", std::process::id()));
+        let jobs = Jobs::default();
+        jobs.set_pid_records(crate::ffmpeg_pids::PidRecords::new(dir.clone()));
+        let job = jobs.allocate();
+        assert!(jobs.register(job, 4343));
+        assert!(dir.join("4343").exists());
+        jobs.finish(job);
+        assert!(!dir.join("4343").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jobs_cancel_all_cancels_every_active_job() {
+        let jobs = Jobs::default();
+        let (one, two) = (jobs.allocate(), jobs.allocate());
+        jobs.cancel_all();
+        assert!(jobs.is_cancelled(one));
+        assert!(jobs.is_cancelled(two));
+        assert!(!jobs.register(two, u32::MAX));
+    }
+
+    #[test]
+    fn wait_until_idle_returns_once_the_cancelled_jobs_finished() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let jobs = std::sync::Arc::new(Jobs::default());
+        let job = jobs.allocate();
+        let finisher = {
+            let jobs = jobs.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                jobs.finish(job);
+            })
+        };
+        assert!(runtime.block_on(wait_until_idle(&jobs, Duration::from_secs(5))));
+        finisher.join().unwrap();
+        assert!(jobs.lock().active.is_empty());
+    }
+
+    #[test]
+    fn wait_until_idle_gives_up_after_the_limit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let jobs = Jobs::default();
+        jobs.allocate(); // never finishes
+        assert!(!runtime.block_on(wait_until_idle(&jobs, Duration::from_millis(200))));
     }
 
     #[cfg(unix)]

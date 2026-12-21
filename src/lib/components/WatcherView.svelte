@@ -1,12 +1,18 @@
 <script lang="ts">
-  import { Watcher, SUBFOLDERS } from "../states/watcher.svelte";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { Watcher, SUBFOLDERS, type Operation } from "../states/watcher.svelte";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { message, open } from "@tauri-apps/plugin-dialog";
   import { onDestroy } from "svelte";
   import { cleanPaste } from "../utils/paste-handlers";
+  import { errMsg } from "../utils/errors";
+  import { dropPositionToCss, type DropView } from "../utils/drop-position";
+  import { ChipDrop } from "../states/chip-drop.svelte";
   import Icon from "./Icon.svelte";
 
   const watcher = new Watcher();
   onDestroy(watcher.cleanup);
+  void watcher.restore();
 
   const OPERATION_LABELS: Record<string, string> = {
     rotate_left: "Rotate Left",
@@ -21,6 +27,60 @@
       await watcher.apply();
     }
   }
+
+  async function showFolder(subfolder?: Parameters<Watcher["openFolder"]>[0]) {
+    try {
+      await watcher.openFolder(subfolder);
+    } catch (e) {
+      await message(errMsg(e), { title: "Show folder", kind: "error" });
+    }
+  }
+
+  let dropView: DropView = {
+    windows: false,
+    physicalWidth: 0,
+    physicalHeight: 0,
+    scaleFactor: 1,
+    cssWidth: 0,
+    cssHeight: 0,
+  };
+
+  const chipDrop = new ChipDrop({
+    async measure() {
+      const [size, scaleFactor] = await Promise.all([getCurrentWebview().size(), getCurrentWindow().scaleFactor()]);
+      dropView = {
+        windows: navigator.userAgent.includes("Windows"),
+        physicalWidth: size.width,
+        physicalHeight: size.height,
+        scaleFactor,
+        cssWidth: window.innerWidth,
+        cssHeight: window.innerHeight,
+      };
+    },
+    chipAt(position) {
+      if (!watcher.watching) return null;
+      const { x, y } = dropPositionToCss(position, dropView);
+      const chip = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-operation]");
+      return (chip?.dataset.dropOperation as Operation | undefined) ?? null;
+    },
+    move: (paths, operation) => watcher.moveIntoFolder(paths, operation),
+    async report(title, text) {
+      await message(text, { title, kind: "warning" });
+    },
+  });
+
+  $effect(() => {
+    let unlisten: (() => void) | undefined;
+    let stopped = false;
+    getCurrentWebview()
+      .onDragDropEvent(({ payload }) => chipDrop.handle(payload))
+      .then((fn) => (stopped ? fn() : (unlisten = fn)))
+      .catch(console.error);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  });
 </script>
 
 <div class="view">
@@ -42,8 +102,22 @@
       <button class="icon-btn" onclick={openFolder} title="Choose folder …" aria-label="Choose folder">
         <Icon name="folder" />
       </button>
-      <span class={["status-badge", { active: watcher.watching }]}>
-        {watcher.watching ? "● Watching" : "○ Stopped"}
+      <button
+        class="icon-btn"
+        onclick={() => showFolder()}
+        disabled={!watcher.watching}
+        title="Show folder in Finder / Explorer"
+        aria-label="Show folder in Finder / Explorer"
+      >
+        <Icon name="reveal" />
+      </button>
+      <span
+        class={["status-badge", { active: watcher.watching, waiting: watcher.waitingForFolder }]}
+        title={watcher.waitingForFolder
+          ? "Watching starts as soon as the folder is there, e.g. when the drive is connected"
+          : undefined}
+      >
+        {watcher.watching ? "● Watching" : watcher.waitingForFolder ? "◌ Waiting for folder" : "○ Stopped"}
       </span>
     </div>
     <p class="error path-error" aria-live="polite">{watcher.pathError}</p>
@@ -53,9 +127,28 @@
   {#if watcher.path && watcher.pathIsValid}
     <section class="folders-info">
       {#each SUBFOLDERS as op (op)}
-        <span class="chip input">{op}/</span>
+        <button
+          class={[
+            "chip",
+            "input",
+            { "drop-zone": chipDrop.dragging && watcher.watching, "drop-target": chipDrop.dropTarget === op },
+          ]}
+          data-drop-operation={op}
+          onclick={() => showFolder(op)}
+          disabled={!watcher.watching}
+          title="Show {op}/ in Finder / Explorer, or drop videos here to move them in"
+        >
+          {op}/
+        </button>
       {/each}
-      <span class="chip output">→ output/</span>
+      <button
+        class="chip output"
+        onclick={() => showFolder("output")}
+        disabled={!watcher.watching}
+        title="Show output/ in Finder / Explorer"
+      >
+        → output/
+      </button>
     </section>
   {/if}
 
@@ -63,7 +156,7 @@
     {#if watcher.log.length === 0}
       <p class="empty-state">
         {watcher.watching
-          ? "Watching for files… Drop a video into one of the subfolders."
+          ? "Watching for files… Drop a video into one of the subfolders, or onto its name above."
           : "Set a folder above to start watching."}
       </p>
     {:else}
@@ -90,7 +183,9 @@
               <td class="col-filename" title={entry.filePath}>{entry.filename}</td>
               <td class="col-operation">{OPERATION_LABELS[entry.operation] ?? entry.operation}</td>
               <td class="col-status">
-                {#if entry.status === "queued"}
+                {#if entry.status === "moving"}
+                  <span class="status-processing" title="Moving the video into {entry.operation}/">Moving…</span>
+                {:else if entry.status === "queued"}
                   <span class="status-queued">Queued</span>
                 {:else if entry.status === "processing"}
                   <span class="status-processing">Processing…</span>
@@ -169,6 +264,10 @@
     color: var(--color-success);
   }
 
+  .status-badge.waiting {
+    color: var(--color-warning);
+  }
+
   .folders-info {
     display: flex;
     flex-direction: row;
@@ -185,7 +284,27 @@
     border-radius: 4px;
     border: 1px solid var(--color-border);
     font-family: monospace;
+    color: var(--color-foreground);
     background-color: var(--color-surface);
+  }
+
+  .chip:hover:not(:disabled) {
+    border-color: var(--color-primary);
+  }
+
+  .chip.drop-zone {
+    border-style: dashed;
+    border-color: var(--color-primary);
+  }
+
+  .chip.drop-target {
+    border-style: solid;
+    color: #ffffff;
+    background-color: var(--color-primary);
+  }
+
+  .chip:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-primary) 15%, var(--color-surface));
   }
 
   .chip.output {

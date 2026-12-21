@@ -6,8 +6,10 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   stat: vi.fn(),
   readDir: vi.fn(),
   exists: vi.fn(),
+  lstat: vi.fn(),
   mkdir: vi.fn(),
   remove: vi.fn(),
+  rename: vi.fn(),
   watch: vi.fn(),
 }));
 
@@ -15,7 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, lstat, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
 import { Watcher } from "./watcher.svelte";
 import { VIDEO_EXTENSIONS } from "../constants";
@@ -23,6 +25,8 @@ import { VIDEO_EXTENSIONS } from "../constants";
 const mockStat = vi.mocked(stat);
 const mockReadDir = vi.mocked(readDir);
 const mockExists = vi.mocked(exists);
+const mockLstat = vi.mocked(lstat);
+const mockRename = vi.mocked(rename);
 const mockWatch = vi.mocked(watch);
 const mockInvoke = vi.mocked(invoke);
 
@@ -45,12 +49,15 @@ describe("Watcher", () => {
     mockReadDir.mockResolvedValue([]);
     mockWatch.mockResolvedValue(vi.fn());
     mockInvoke.mockResolvedValue(undefined);
-    watcher = new Watcher();
+    watcher = new Watcher({ loadFolder: async () => "", saveFolder: async () => {} });
     await tick();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     watcher.cleanup();
+    // cleanup cancels the running job asynchronously (it awaits the job id first): let that finish before the
+    // mocks are reset, or its invoke would get no promise from the reset mock
+    for (let i = 0; i < 10; i++) await tick();
     vi.useRealTimers();
     vi.resetAllMocks();
   });
@@ -333,6 +340,14 @@ describe("Watcher", () => {
       ]);
     });
 
+    it("ignores the AppleDouble files macOS writes next to videos on FAT and exFAT drives", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/videos/fix" ? [fileEntry("._a.mp4")] : []));
+      await setPath("/videos");
+      await emit("/videos/fix", "/videos/fix/._b.mp4");
+      expect(watcher.log).toEqual([]);
+      expect(mockInvoke).not.toHaveBeenCalledWith("process_video", expect.anything());
+    });
+
     it("takes the operation from the watched folder, even for canonical event paths", async () => {
       await setPath("/videos");
       await emit("/videos/rotate_right", "/private/videos/rotate_right/clip.mp4");
@@ -386,9 +401,17 @@ describe("Watcher", () => {
 
     it("recreates working folders when one is removed from the base folder", async () => {
       await setPath("/videos");
+      mockExists.mockImplementation(async (p) => String(p) === "/videos");
+      await emit("/videos", "/private/videos/output");
+      expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/output");
+    });
+
+    it("never creates the watched folder itself, e.g. where a drive was ejected", async () => {
+      await setPath("/videos");
+      vi.mocked(mkdir).mockClear();
       mockExists.mockResolvedValue(false);
       await emit("/videos", "/private/videos/output");
-      expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/output", { recursive: true });
+      expect(vi.mocked(mkdir)).not.toHaveBeenCalled();
     });
     describe("operation folder replaced (a watch on a deleted folder sees nothing on Linux and Windows)", () => {
       const fixWatchers = () => watchers.filter((w) => w.paths.includes("/videos/fix"));
@@ -398,7 +421,7 @@ describe("Watcher", () => {
         mockExists.mockImplementation(async (p) => String(p) !== "/videos/fix");
         await emit("/videos", "/private/videos/fix"); // fix/ was deleted
 
-        expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/fix", { recursive: true });
+        expect(vi.mocked(mkdir)).toHaveBeenCalledWith("/videos/fix");
         expect(fixWatchers().map((w) => w.stopped)).toEqual([true, false]);
         mockExists.mockResolvedValue(true);
         await emit("/videos/fix", "/private/videos/fix/clip.mp4");
@@ -625,6 +648,479 @@ describe("Watcher", () => {
       const callsBefore = mockInvoke.mock.calls.length;
       await watcher.cancelCurrent();
       expect(mockInvoke.mock.calls.length).toBe(callsBefore);
+    });
+  });
+
+  describe("openFolder", () => {
+    it("opens the watched folder in the file browser", async () => {
+      await setPath("/test/");
+      await watcher.openFolder();
+      expect(mockInvoke).toHaveBeenCalledWith("open_folder", { path: "/test" });
+    });
+
+    it("opens a working folder in the file browser", async () => {
+      await setPath();
+      await watcher.openFolder("output");
+      expect(mockInvoke).toHaveBeenCalledWith("open_folder", { path: "/test/output" });
+    });
+
+    it("opens the applied folder, not the text being typed", async () => {
+      await setPath();
+      watcher.path = "/other";
+      await watcher.openFolder();
+      expect(mockInvoke).toHaveBeenCalledWith("open_folder", { path: "/test" });
+    });
+
+    it("does nothing while not watching", async () => {
+      await watcher.openFolder();
+      expect(mockInvoke).not.toHaveBeenCalledWith("open_folder", expect.anything());
+    });
+  });
+
+  describe("moveIntoFolder", () => {
+    /** Files at these paths exist; everything else is missing */
+    function existing(...paths: string[]) {
+      mockExists.mockImplementation(async (p) => paths.includes(String(p)) || !String(p).includes("."));
+      mockLstat.mockRejectedValue(new Error("not found"));
+    }
+
+    function moveCalls() {
+      return mockInvoke.mock.calls.filter(([cmd]) => cmd === "move_file");
+    }
+
+    it("moves dropped videos into the operation folder through a hidden partial file", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.MOV"], "rotate_left");
+      expect(failed).toEqual([]);
+      expect(moveCalls()).toEqual([
+        ["move_file", { from: "/drop/a.mp4", to: "/test/rotate_left/.a.mp4.fm-part" }],
+        ["move_file", { from: "/drop/b.MOV", to: "/test/rotate_left/.b.MOV.fm-part" }],
+      ]);
+      expect(mockRename.mock.calls).toEqual([
+        ["/test/rotate_left/.a.mp4.fm-part", "/test/rotate_left/a.mp4"],
+        ["/test/rotate_left/.b.MOV.fm-part", "/test/rotate_left/b.MOV"],
+      ]);
+    });
+
+    it("does not process a dropped video before it is moved completely", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      let finishCopy!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+      );
+      const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      // the watcher sees the partial file while it is copied
+      for (const call of mockWatch.mock.calls.filter(([p]) => p === "/test/fix")) {
+        call[1]({ type: "any", paths: ["/test/fix/.a.mp4.fm-part"], attrs: {} } as never);
+      }
+      await drainAsync();
+      // listed as moving only: not queued for ffmpeg
+      expect(watcher.log.map((e) => e.status)).toEqual(["moving"]);
+      expect(mockInvoke).not.toHaveBeenCalledWith("process_video", expect.anything());
+      finishCopy();
+      await moving;
+      expect(mockRename).toHaveBeenCalledWith("/test/fix/.a.mp4.fm-part", "/test/fix/a.mp4");
+    });
+
+    it("refuses a file that is still being moved", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      let finishCopy!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+      );
+      const first = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      const second = await watcher.moveIntoFolder(["/drop/a.mp4"], "rotate_left");
+      expect(second).toEqual([{ path: "/drop/a.mp4", message: "Is already being moved" }]);
+      expect(moveCalls()).toHaveLength(1);
+      finishCopy();
+      expect(await first).toEqual([]);
+    });
+
+    it("puts the file back when one of the same name turned up while it was copied", async () => {
+      await setPath();
+      let copied = false;
+      mockExists.mockImplementation(
+        async (p) => (copied && String(p) === "/test/fix/a.mp4") || !String(p).includes("."),
+      );
+      mockLstat.mockRejectedValue(new Error("not found"));
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd: unknown) => {
+        if (cmd === "move_file") copied = true;
+      });
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "Already exists in fix/" }]);
+      expect(moveCalls()).toEqual([
+        ["move_file", { from: "/drop/a.mp4", to: "/test/fix/.a.mp4.fm-part" }],
+        ["move_file", { from: "/test/fix/.a.mp4.fm-part", to: "/drop/a.mp4" }],
+      ]);
+      expect(mockRename).not.toHaveBeenCalled();
+    });
+
+    it("shows a dropped video as moving until it is in the operation folder", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      let finishMove!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishMove = resolve)) : Promise.resolve(undefined),
+      );
+      const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      expect(watcher.log).toMatchObject([
+        { filename: "a.mp4", filePath: "/drop/a.mp4", operation: "fix", status: "moving" },
+      ]);
+
+      finishMove();
+      await moving;
+      // from here on the watcher lists the file itself, once it sees it in the folder
+      expect(watcher.log).toEqual([]);
+    });
+
+    it("takes the moving entry away when the move fails", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd: unknown) => {
+        if (cmd === "move_file") throw "disk full";
+      });
+      await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(watcher.log).toEqual([]);
+    });
+
+    it("keeps moving entries when finished ones are cleared", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>(() => {}) : Promise.resolve(undefined),
+      );
+      void watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      watcher.clearFinished();
+      expect(watcher.log.map((e) => e.status)).toEqual(["moving"]);
+    });
+
+    it("takes the file name from a Windows path", async () => {
+      await setPath("C:/videos");
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      await watcher.moveIntoFolder(["D:\\drop\\clip.mp4"], "fix");
+      expect(moveCalls()).toEqual([
+        ["move_file", { from: "D:\\drop\\clip.mp4", to: "C:/videos/fix/.clip.mp4.fm-part" }],
+      ]);
+      expect(mockRename).toHaveBeenCalledWith("C:/videos/fix/.clip.mp4.fm-part", "C:/videos/fix/clip.mp4");
+    });
+
+    it("skips files that are no videos", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      const failed = await watcher.moveIntoFolder(["/drop/notes.txt"], "fix");
+      expect(failed).toEqual([{ path: "/drop/notes.txt", message: "Not a video" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("skips folders", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(DIRECTORY);
+      const failed = await watcher.moveIntoFolder(["/drop/folder.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/folder.mp4", message: "Not a file" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("never overwrites a file in the operation folder", async () => {
+      await setPath();
+      existing("/test/fix/a.mp4");
+      mockStat.mockResolvedValue(FILE);
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "Already exists in fix/" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("reports a failed move and goes on with the next file", async () => {
+      await setPath();
+      existing();
+      mockStat.mockResolvedValue(FILE);
+      mockInvoke.mockImplementation(async (cmd, args) => {
+        if (cmd === "move_file" && (args as { from: string }).from === "/drop/a.mp4") throw "disk full";
+      });
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4", "/drop/b.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "disk full" }]);
+      expect(moveCalls()).toHaveLength(2);
+    });
+
+    it("reports a dropped file that is gone by now", async () => {
+      await setPath();
+      existing();
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([{ path: "/drop/a.mp4", message: "No such file or directory" }]);
+      expect(moveCalls()).toEqual([]);
+    });
+
+    it("does nothing while not watching", async () => {
+      const failed = await watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      expect(failed).toEqual([]);
+      expect(moveCalls()).toEqual([]);
+    });
+  });
+
+  describe("saved folder", () => {
+    function fakeStore(saved = "") {
+      return { loadFolder: vi.fn(async () => saved), saveFolder: vi.fn(async () => {}) };
+    }
+
+    it("starts watching the saved folder on restore", async () => {
+      const store = fakeStore("/saved");
+      const restored = new Watcher(store);
+      await restored.restore();
+      await drainAsync();
+      expect(restored.path).toBe("/saved");
+      expect(restored.watching).toBe(true);
+      restored.cleanup();
+    });
+
+    it("does not replace a folder typed before the saved one was loaded", async () => {
+      const store = fakeStore("/saved");
+      const restored = new Watcher(store);
+      restored.path = "/typed";
+      await restored.restore();
+      expect(restored.path).toBe("/typed");
+      restored.cleanup();
+    });
+
+    it("does nothing on restore when no folder was saved", async () => {
+      const restored = new Watcher(fakeStore());
+      await restored.restore();
+      expect(restored.path).toBe("");
+      expect(restored.watching).toBe(false);
+      restored.cleanup();
+    });
+
+    it("saves a folder once watching it started", async () => {
+      const store = fakeStore();
+      const saving = new Watcher(store);
+      saving.path = "/videos/";
+      await saving.apply();
+      await drainAsync();
+      expect(store.saveFolder).toHaveBeenCalledWith("/videos");
+      saving.cleanup();
+    });
+
+    it("keeps the saved folder when the typed path is no folder", async () => {
+      const store = fakeStore();
+      const saving = new Watcher(store);
+      mockStat.mockRejectedValue(new Error("no such file"));
+      saving.path = "/typo";
+      await saving.apply();
+      await drainAsync();
+      expect(store.saveFolder).not.toHaveBeenCalled();
+      saving.cleanup();
+    });
+
+    it("keeps watching when the folder cannot be saved", async () => {
+      const store = fakeStore();
+      store.saveFolder.mockRejectedValue(new Error("read-only"));
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const saving = new Watcher(store);
+      saving.path = "/videos";
+      await saving.apply();
+      await drainAsync();
+      expect(saving.watching).toBe(true);
+      expect(consoleError).toHaveBeenCalled();
+      consoleError.mockRestore();
+      saving.cleanup();
+    });
+
+    it("forgets the folder when the field is cleared", async () => {
+      const store = fakeStore();
+      const saving = new Watcher(store);
+      saving.path = "";
+      await saving.apply();
+      expect(store.saveFolder).toHaveBeenCalledWith("");
+      saving.cleanup();
+    });
+  });
+
+  describe("folder not available", () => {
+    const RECHECK = 3000;
+
+    it("waits for a missing folder and starts watching once it appears", async () => {
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await setPath("/drive/videos");
+      expect(watcher.waitingForFolder).toBe(true);
+      expect(watcher.watching).toBe(false);
+
+      mockStat.mockResolvedValue(DIRECTORY);
+      await drainAsync(RECHECK);
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.watching).toBe(true);
+      expect(watcher.pathError).toBe("");
+    });
+
+    it("stops waiting when the field is cleared", async () => {
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await setPath("/drive/videos");
+      await setPath("");
+      expect(watcher.waitingForFolder).toBe(false);
+
+      mockStat.mockClear();
+      await drainAsync(RECHECK * 2);
+      expect(mockStat).not.toHaveBeenCalled();
+    });
+
+    it("does not wait for a path that is a file", async () => {
+      mockStat.mockResolvedValue(FILE);
+      await setPath();
+      expect(watcher.waitingForFolder).toBe(false);
+    });
+
+    it("waits again when the watched folder disappears, and resumes when it is back", async () => {
+      await setPath("/drive/videos");
+      expect(watcher.watching).toBe(true);
+
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await drainAsync(RECHECK);
+      expect(watcher.watching).toBe(false);
+      expect(watcher.waitingForFolder).toBe(true);
+      expect(watcher.pathError).toBe("Folder not available");
+
+      mockExists.mockResolvedValue(true);
+      mockStat.mockResolvedValue(DIRECTORY);
+      await drainAsync(RECHECK);
+      expect(watcher.watching).toBe(true);
+      expect(watcher.waitingForFolder).toBe(false);
+      expect(watcher.pathError).toBe("");
+    });
+
+    it("keeps finished entries but drops pending ones when the folder disappears", async () => {
+      await setPath("/drive/videos");
+      watcher.log = [
+        { id: 1, filename: "a.mp4", filePath: "/drive/videos/fix/a.mp4", operation: "fix", status: "done" },
+        { id: 2, filename: "b.mp4", filePath: "/drive/videos/fix/b.mp4", operation: "fix", status: "error" },
+        { id: 3, filename: "c.mp4", filePath: "/drive/videos/fix/c.mp4", operation: "fix", status: "queued" },
+      ];
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await drainAsync(RECHECK);
+      expect(watcher.log.map((e) => e.id)).toEqual([1, 2]);
+    });
+
+    it("starts the saved folder of a drive that is connected only after the app started", async () => {
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      const restored = new Watcher({ loadFolder: async () => "/drive/videos", saveFolder: async () => {} });
+      await restored.restore();
+      await drainAsync();
+      expect(restored.waitingForFolder).toBe(true);
+
+      mockStat.mockResolvedValue(DIRECTORY);
+      await drainAsync(RECHECK);
+      expect(restored.watching).toBe(true);
+      restored.cleanup();
+    });
+
+    it("processes the videos that were pending once the folder is back", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/drive/videos/fix" ? [fileEntry("clip.mp4")] : []));
+      const present = (p: string | URL) => Promise.resolve(p.toString().endsWith(".mp4") ? FILE : DIRECTORY);
+      mockStat.mockImplementation(present);
+      let cancel: (() => void) | null = null;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "new_video_job") return Promise.resolve(7);
+        if (cmd === "process_video") return new Promise((_, reject) => (cancel = () => reject("Cancelled")));
+        if (cmd === "cancel_video") cancel?.();
+        return Promise.resolve(undefined);
+      });
+      await setPath("/drive/videos");
+      expect(watcher.log.map((e) => e.status)).toEqual(["processing"]);
+
+      // the drive is ejected
+      mockExists.mockResolvedValue(false);
+      mockStat.mockRejectedValue(new Error("No such file or directory"));
+      await drainAsync(RECHECK);
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_video", { jobId: 7 });
+      expect(watcher.log).toEqual([]);
+
+      // and connected again
+      mockExists.mockResolvedValue(true);
+      mockStat.mockImplementation(present);
+      await drainAsync(RECHECK);
+      await drainAsync();
+      expect(watcher.log.map((e) => [e.filename, e.status])).toEqual([["clip.mp4", "processing"]]);
+      expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "process_video")).toHaveLength(2);
+    });
+
+    it("does not let the check of a previous folder stop the folder watched now", async () => {
+      await setPath("/a");
+      await setPath("/b");
+      mockExists.mockImplementation(async (p) => !String(p).startsWith("/a"));
+      await drainAsync(RECHECK * 2);
+      expect(watcher.watching).toBe(true);
+      expect(watcher.pathError).toBe("");
+    });
+
+    it("stops checking the folder after cleanup", async () => {
+      await setPath();
+      watcher.cleanup();
+      mockExists.mockClear();
+      mockStat.mockClear();
+      await drainAsync(RECHECK * 2);
+      expect(mockExists).not.toHaveBeenCalled();
+      expect(mockStat).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("jobs of a previous page", () => {
+    function videoInFix() {
+      mockReadDir.mockImplementation(async (p) => (String(p).endsWith("/fix") ? [fileEntry("clip.mp4")] : []));
+      mockStat.mockImplementation((path: string | URL) =>
+        Promise.resolve(path.toString().endsWith(".mp4") ? FILE : DIRECTORY),
+      );
+    }
+
+    it("cancels its running job on cleanup, so a reloaded module does not leave ffmpeg running", async () => {
+      videoInFix();
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "new_video_job") return Promise.resolve(5);
+        if (cmd === "process_video") return new Promise(() => {});
+        return Promise.resolve(undefined);
+      });
+      await setPath("/videos");
+      expect(watcher.log.map((e) => e.status)).toEqual(["processing"]);
+      watcher.cleanup();
+      await drainAsync();
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_video", { jobId: 5 });
+    });
+
+    it("waits for the jobs of a previous page to stop before it starts one", async () => {
+      videoInFix();
+      let previousStopped!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) => {
+        if (cmd === "cancel_all_videos") return new Promise<void>((resolve) => (previousStopped = resolve));
+        if (cmd === "process_video") return new Promise(() => {});
+        return Promise.resolve(undefined);
+      });
+      const fresh = new Watcher({ loadFolder: async () => "", saveFolder: async () => {} });
+      expect(mockInvoke).toHaveBeenCalledWith("cancel_all_videos");
+      fresh.path = "/videos";
+      await fresh.apply();
+      await drainAsync();
+      expect(mockInvoke).not.toHaveBeenCalledWith("new_video_job");
+
+      previousStopped();
+      await drainAsync();
+      expect(mockInvoke).toHaveBeenCalledWith("new_video_job");
+      expect(fresh.log.map((e) => e.status)).toEqual(["processing"]);
+      fresh.cleanup();
     });
   });
 });

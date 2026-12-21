@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { exists, mkdir, readDir, remove, stat, watch } from "@tauri-apps/plugin-fs";
+import { exists, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
-import { isVideoPath, SYSTEM_FILES } from "../constants";
+import { isAppleDouble, isVideoPath, SYSTEM_FILES } from "../constants";
 import { errMsg } from "../utils/errors";
+import { pathExists } from "../utils/fs";
+import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export type Operation = "rotate_left" | "rotate_right" | "fix";
@@ -12,7 +14,8 @@ export interface LogEntry {
   filename: string;
   filePath: string;
   operation: Operation;
-  status: "queued" | "processing" | "done" | "error";
+  /** moving: a dropped video on its way into the operation folder, still at `filePath` (see moveIntoFolder) */
+  status: "moving" | "queued" | "processing" | "done" | "error";
   message?: string;
 }
 
@@ -22,6 +25,8 @@ const TMP_DIR = ".fm-tmp";
 /** Warning of `process_video` (watcher.rs) when the input was replaced or changed during processing */
 const INPUT_CHANGED = "Input changed during processing, not deleted";
 const WORK_FOLDERS: string[] = [...SUBFOLDERS, "output", TMP_DIR];
+/** How often a missing folder is looked for, and a watched one checked to be still there */
+const RECHECK_MS = 3000;
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, "/");
@@ -58,6 +63,9 @@ export class Watcher {
   ffmpegError = $state("");
   private _watching = $state(false);
   readonly watching = $derived(this._watching);
+  private _waitingForFolder = $state(false);
+  /** The folder is missing (e.g. a drive that is not connected); watching starts once it is there */
+  readonly waitingForFolder = $derived(this._waitingForFolder);
 
   log: LogEntry[] = $state([]);
 
@@ -74,6 +82,8 @@ export class Watcher {
   /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
   private _waiting = new SvelteSet<string>();
+  /** Dropped files being moved into an operation folder, as dropped */
+  private _moving = new SvelteSet<string>();
   private _unwatchBase: UnwatchFn | null = null;
   private _unwatchOps = new SvelteMap<Operation, UnwatchFn>();
   /** The applied folder; `path` is only the input text until `apply()` takes it over. */
@@ -81,16 +91,26 @@ export class Watcher {
   private _generation = 0;
 
   readonly cleanup: () => void;
+  /**
+   * Jobs still running in the backend belong to a previous page (a reload, or a module swapped during development);
+   * they are cancelled before this watcher starts its first job, so two ffmpeg never write the same file.
+   */
+  private readonly _previousJobsStopped: Promise<void>;
 
   get pathError() {
     return this._pathError;
   }
 
-  constructor() {
+  constructor(private readonly _store: FolderStore = new WatcherSettingsStore()) {
     this.cleanup = () => {
+      void this.cancelCurrent();
       this._generation++;
       this._stopWatching();
     };
+    this._previousJobsStopped = invoke("cancel_all_videos").then(
+      () => {},
+      (e: unknown) => console.error(e),
+    );
   }
 
   /**
@@ -100,6 +120,19 @@ export class Watcher {
    */
   async apply() {
     await this._applyPathChange().catch(() => {});
+  }
+
+  /** Starts watching the folder saved at the last run, unless a folder was typed in the meantime. */
+  async restore() {
+    const folder = await this._store.loadFolder();
+    if (!folder || this.path) return;
+    this.path = folder;
+    await this.apply();
+  }
+
+  /** Remembers the folder for the next run; the watcher works on without it if that fails. */
+  private _saveFolder(folder: string) {
+    this._store.saveFolder(folder).catch((e: unknown) => console.error("Could not save the watched folder:", e));
   }
 
   private async _applyPathChange() {
@@ -112,13 +145,22 @@ export class Watcher {
     this._processing.clear();
     this._waiting.clear();
     this.ffmpegError = "";
+    this._waitingForFolder = false;
 
     const path = this.dir;
     if (!path) {
       this._pathError = "";
+      this._saveFolder("");
       return;
     }
+    await this._connect(path, gen);
+  }
 
+  /**
+   * Starts watching `path` when it is a folder. While it is missing (e.g. on a drive that is not connected), it
+   * is looked for again every few seconds; once watching, it is checked that the folder is still there.
+   */
+  private async _connect(path: string, gen: number) {
     try {
       const info = await stat(path);
       if (gen !== this._generation) return;
@@ -126,12 +168,60 @@ export class Watcher {
         this._pathError = "Path is not a directory";
         return;
       }
-      this._pathError = "";
+    } catch (e) {
+      if (gen !== this._generation) return;
+      this._pathError = errMsg(e);
+      this._waitingForFolder = true;
+      this._recheck(path, gen);
+      return;
+    }
+    this._pathError = "";
+    this._waitingForFolder = false;
+    try {
       await this._startWatching(path, gen);
     } catch (e) {
       if (gen !== this._generation) return;
       this._pathError = errMsg(e);
+      return;
     }
+    if (gen !== this._generation || !this._watching) return;
+    this._saveFolder(path);
+    this._recheck(path, gen);
+  }
+
+  /** Waiting: looks for the folder again. Watching: checks that it is still there (a drive can be ejected). */
+  private _recheck(path: string, gen: number) {
+    setTimeout(() => {
+      if (gen !== this._generation) return;
+      if (!this._watching) {
+        void this._connect(path, gen).catch(() => {});
+        return;
+      }
+      void exists(this._activePath)
+        .catch(() => false)
+        .then((present) => {
+          if (gen !== this._generation) return;
+          if (present) this._recheck(path, gen);
+          else this._folderLost(path);
+        });
+    }, RECHECK_MS);
+  }
+
+  /**
+   * The watched folder is gone. Stops watching and processing, and waits for the folder to come back; the
+   * videos still in its operation folders are then found again, so only finished entries stay in the log.
+   */
+  private _folderLost(path: string) {
+    const gen = ++this._generation;
+    void this.cancelCurrent();
+    this._stopWatching();
+    this.log = this.log.filter((e) => e.status === "done" || e.status === "error");
+    this._queue = [];
+    this._processing.clear();
+    this._waiting.clear();
+    this._pathError = "Folder not available";
+    this._waitingForFolder = true;
+    this._recheck(path, gen);
   }
 
   /** Empties the app's own working folder; never touches folders the app did not create. */
@@ -225,11 +315,12 @@ export class Watcher {
 
   private async _ensureSubfolders() {
     const base = this._activePath;
-    if (!base) return;
+    // never create the watched folder itself: where a drive was ejected, that would put a stray empty folder
+    if (!base || !(await exists(base))) return;
     for (const folder of WORK_FOLDERS) {
       const folderPath = `${base}/${folder}`;
       if (!(await exists(folderPath))) {
-        await mkdir(folderPath, { recursive: true });
+        await mkdir(folderPath);
       }
     }
   }
@@ -299,7 +390,7 @@ export class Watcher {
     if (this._processing.has(key)) return;
     if (this._waiting.has(key)) return;
 
-    if (SYSTEM_FILES.has(filename)) return;
+    if (SYSTEM_FILES.has(filename) || isAppleDouble(filename)) return;
     if (!isVideoPath(filename)) return;
 
     try {
@@ -342,6 +433,8 @@ export class Watcher {
   }
 
   private async _runNext() {
+    this._running = true;
+    await this._previousJobsStopped;
     const entry = this._queue.shift();
     if (!entry) {
       this._running = false;
@@ -383,6 +476,64 @@ export class Watcher {
     void this._runNext().catch(() => {});
   }
 
+  /**
+   * Shows the watched folder, or one of its working folders, in Finder, Explorer or the file manager. Uses the
+   * applied folder, not the text being typed; does nothing while not watching.
+   */
+  async openFolder(subfolder?: Operation | "output") {
+    const base = this._activePath;
+    if (!base) return;
+    await invoke("open_folder", { path: subfolder ? `${base}/${subfolder}` : base });
+  }
+
+  /**
+   * Moves dropped videos into an operation folder, where the watcher picks them up. Never overwrites a file
+   * there; skips anything that is not a video file. Does nothing while not watching.
+   *
+   * Across drives a move is a copy, which can take minutes onto a slow USB stick. The copy goes to a hidden
+   * `.<name>.fm-part` the watcher ignores and is renamed once complete, so a half-copied video is never processed
+   * (a pause in writing would look like a finished file).
+   * @returns the files that were not moved, with the reason
+   */
+  async moveIntoFolder(paths: string[], operation: Operation): Promise<{ path: string; message: string }[]> {
+    const base = this._activePath;
+    if (!base) return [];
+    const failed: { path: string; message: string }[] = [];
+    for (const path of paths) {
+      const name = normalizePath(path).split("/").pop() ?? "";
+      const folder = `${base}/${operation}`;
+      const target = `${folder}/${name}`;
+      const partial = `${folder}/.${name}.fm-part`;
+      try {
+        if (!isVideoPath(name)) throw new Error("Not a video");
+        if (this._moving.has(path)) throw new Error("Is already being moved");
+        if (!(await stat(path)).isFile) throw new Error("Not a file");
+        if (await pathExists(target)) throw new Error(`Already exists in ${operation}/`);
+        this._moving.add(path);
+        // a move onto another drive is a copy that can take minutes: show it right away
+        const id = this._nextId++;
+        this.log.unshift({ id, filename: name, filePath: path, operation, status: "moving" });
+        try {
+          // the backend falls back to copy + delete when the target is on another volume
+          await invoke("move_file", { from: path, to: partial });
+          if (await pathExists(target)) {
+            // a file of the same name turned up meanwhile: never overwrite it, put the video back instead
+            await invoke("move_file", { from: partial, to: path });
+            throw new Error(`Already exists in ${operation}/`);
+          }
+          await rename(partial, target);
+        } finally {
+          this._moving.delete(path);
+          // from here on the watcher lists the file itself, once it sees it in the operation folder
+          this.log = this.log.filter((e) => e.id !== id);
+        }
+      } catch (e) {
+        failed.push({ path, message: errMsg(e) });
+      }
+    }
+    return failed;
+  }
+
   async cancelCurrent() {
     const job = this._currentJobId;
     if (!this._running || job === null) return;
@@ -394,7 +545,7 @@ export class Watcher {
   }
 
   clearFinished() {
-    this.log = this.log.filter((e) => e.status === "queued" || e.status === "processing");
+    this.log = this.log.filter((e) => e.status === "moving" || e.status === "queued" || e.status === "processing");
   }
 
   async retry(entry: LogEntry) {
