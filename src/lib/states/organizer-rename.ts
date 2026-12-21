@@ -1,6 +1,18 @@
 import { isVideoPath } from "../constants";
 import type { Entry } from "./organizer-types";
 
+/** The rename pattern's placeholder for a video's length */
+export const LENGTH_PLACEHOLDER = "$<length>";
+
+/** A length in seconds as `hh-mm-ss`, the form `$<length>` puts into a name. */
+export function formatDuration(seconds: number): string {
+  const rounded = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  return [hours, minutes, secs].map((value) => String(value).padStart(2, "0")).join("-");
+}
+
 /**
  * Applies a rename pattern to a filename using named capture groups.
  *
@@ -14,14 +26,6 @@ import type { Entry } from "./organizer-types";
  * // renamePattern: "$<month>_$<year>"
  * applyRename("2024-03.txt", true, regex, "$<month>_$<year>") // "03_2024.txt"
  */
-export function formatDuration(seconds: number): string {
-  const rounded = Math.max(0, Math.round(seconds));
-  const hours = Math.floor(rounded / 3600);
-  const minutes = Math.floor((rounded % 3600) / 60);
-  const secs = rounded % 60;
-  return [hours, minutes, secs].map((value) => String(value).padStart(2, "0")).join("-");
-}
-
 export function applyRename(
   name: string,
   isFile: boolean,
@@ -38,12 +42,12 @@ export function applyRename(
 
   const groups = match.groups ?? {};
   let newStem = renamePattern.replaceAll("$<filename>", base);
-  const requiresLength = renamePattern.includes("$<length>");
+  const requiresLength = renamePattern.includes(LENGTH_PLACEHOLDER);
   if (requiresLength) {
     if (!isFile || !isVideoPath(name)) return null;
     if (!duration) return null;
   }
-  newStem = newStem.replaceAll("$<length>", `[[${duration}]]`);
+  newStem = newStem.replaceAll(LENGTH_PLACEHOLDER, `[[${duration}]]`);
   for (const [key, value] of Object.entries(groups)) {
     if (key === "length") continue;
     newStem = newStem.replaceAll(`$<${key}>`, value ?? "");
