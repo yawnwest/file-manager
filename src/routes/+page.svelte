@@ -3,7 +3,10 @@
   import WatcherView from "../lib/components/WatcherView.svelte";
   import UpdateChecker from "../lib/components/UpdateChecker.svelte";
   import { Zoom } from "../lib/states/zoom.svelte";
+  import { loadHome } from "../lib/states/home.svelte";
   import { onDestroy } from "svelte";
+
+  void loadHome(); // for ~ in the path fields
 
   const zoom = new Zoom();
   onDestroy(zoom.cleanup);
