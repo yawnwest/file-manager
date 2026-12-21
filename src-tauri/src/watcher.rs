@@ -377,18 +377,28 @@ async fn run_ffmpeg(
     if !output.status.success() {
         let _ = tokio::fs::remove_file(tmp_output).await;
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let last_line = stderr.lines().last().unwrap_or("").trim().to_string();
-        return Err(if last_line.is_empty() {
-            format!(
-                "ffmpeg exited with code {}",
-                output.status.code().unwrap_or(-1)
-            )
-        } else {
-            last_line
-        });
+        return Err(ffmpeg_failure(&stderr, output.status.code()));
     }
 
     Ok(())
+}
+
+/// The message for a failed ffmpeg run: a missing encoder by name (ffmpeg's own last line only says "Encoder not
+/// found", e.g. for Theora with a build without libtheora), otherwise ffmpeg's last line, or the exit code.
+fn ffmpeg_failure(stderr: &str, code: Option<i32>) -> String {
+    let missing = stderr.lines().find_map(|line| {
+        let rest = &line[line.find("Unknown encoder '")? + "Unknown encoder '".len()..];
+        Some(rest[..rest.find('\'')?].to_string())
+    });
+    if let Some(encoder) = missing {
+        return format!(
+            "This ffmpeg has no encoder '{encoder}', which this video needs; install an ffmpeg that includes it"
+        );
+    }
+    match stderr.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        Some(line) => line.to_string(),
+        None => format!("ffmpeg exited with code {}", code.unwrap_or(-1)),
+    }
 }
 
 #[tauri::command]
@@ -1082,6 +1092,33 @@ mod tests {
         ));
         assert_eq!(result, Ok(()));
         assert_eq!(*reported.lock().unwrap(), [1.5, 3.0]);
+    }
+
+    #[test]
+    fn ffmpeg_failure_names_a_missing_encoder() {
+        // what ffmpeg 9.1 writes when it was built without libtheora
+        let stderr = "[vost#0:0 @ 0x7656c48000] Unknown encoder 'libtheora'\n\
+                      [vost#0:0 @ 0x7656c48000] Error selecting an encoder\n\
+                      Error opening output file out.ogv.\n\
+                      Error opening output files: Encoder not found\n";
+        assert_eq!(
+            ffmpeg_failure(stderr, Some(8)),
+            "This ffmpeg has no encoder 'libtheora', which this video needs; \
+             install an ffmpeg that includes it"
+        );
+    }
+
+    #[test]
+    fn ffmpeg_failure_shows_the_last_line_or_the_exit_code() {
+        assert_eq!(
+            ffmpeg_failure(
+                "frame=1\nInvalid data found when processing input\n",
+                Some(1)
+            ),
+            "Invalid data found when processing input"
+        );
+        assert_eq!(ffmpeg_failure("", Some(1)), "ffmpeg exited with code 1");
+        assert_eq!(ffmpeg_failure("  \n", None), "ffmpeg exited with code -1");
     }
 
     #[test]

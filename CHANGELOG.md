@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- Watcher: when ffmpeg lacks the encoder a video needs (e.g. Theora `.ogv` with an ffmpeg built without libtheora, as the current Homebrew one), the log names the missing encoder instead of only "Encoder not found".
 - Watcher: after the window was reloaded, ffmpeg jobs of the previous page kept running, and the same video could be processed by several ffmpeg at once that wrote to the same file and never finished. Such jobs are now stopped before the watcher starts a new one, also when the app itself was killed (crash, force quit): it records the ffmpeg processes it starts and stops those of a previous run at the next start.
 - Watcher: ignores the hidden `._` files macOS writes next to videos on USB sticks and other FAT/exFAT drives; they ended in `.mkv` etc. and were queued as videos.
 - Rename: renaming an entry to another entry's current name (swaps such as `x-y` ↔ `y-x`, or chains) overwrote and lost a file. Affected files are now parked under a temporary name first and moved back if their rename fails.
