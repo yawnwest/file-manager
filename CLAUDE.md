@@ -53,9 +53,10 @@ Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
 
 ## Releases
 
-1. `pnpm version <x.y.z>` — `scripts/version.mjs` syncs the version into `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `Cargo.lock` (`.npmrc` disables npm's own tag).
-2. Merge to `main`, then `git tag v<x.y.z> && git push origin v<x.y.z>`.
-3. `.github/workflows/release.yml` builds macOS (universal), Windows and Linux via `tauri-action`, signs updater artifacts and publishes the GitHub release that the in-app updater reads.
+1. On a branch `chore/release-<x.y.z>`: `pnpm version <x.y.z>` — `scripts/version.mjs` syncs the version into `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `Cargo.lock` (`.npmrc` disables npm's own tag). Rename `[Unreleased]` in `CHANGELOG.md` to `[<x.y.z>] - <date>`, add an empty `[Unreleased]` above and the compare link below.
+2. Merge to `main`, then `git checkout main && git pull`, `git tag -a v<x.y.z> -m "Release v<x.y.z>"` and `git push --follow-tags`.
+3. `.github/workflows/release.yml` takes the release notes from the version's `CHANGELOG.md` section (`scripts/release-notes.mjs`; no section, no release), builds macOS (universal), Windows and Linux via `tauri-action`, signs updater artifacts and creates a **draft** release.
+4. Check the draft on GitHub and publish it: only then does the in-app updater see it.
 
 ## CI and dependencies
 

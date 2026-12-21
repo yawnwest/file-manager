@@ -31,6 +31,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # The CHANGELOG.md section of the tagged version; fails right away when there is none
+      - name: Release notes
+        id: notes
+        shell: bash
+        run: |
+          {
+            echo "body<<RELEASE_NOTES_EOF"
+            node scripts/release-notes.mjs "$GITHUB_REF_NAME"
+            echo "RELEASE_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -73,4 +84,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
-          releaseDraft: false
+          releaseBody: ${{ steps.notes.outputs.body }}
+          # Published by hand after a look at the builds: until then the in-app updater does not see it
+          releaseDraft: true
