@@ -680,6 +680,63 @@ describe("Watcher", () => {
     });
   });
 
+  describe("moves interrupted by a crash", () => {
+    it("finishes a moved video that did not get its name yet, so it is processed", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? [fileEntry(".clip.mp4.fm-part")] : []));
+      // folders exist, files do not
+      mockExists.mockImplementation(async (p) => !String(p).includes("."));
+      mockLstat.mockRejectedValue(new Error("not found"));
+      await setPath();
+
+      expect(mockRename).toHaveBeenCalledWith("/test/fix/.clip.mp4.fm-part", "/test/fix/clip.mp4");
+      expect(vi.mocked(remove)).not.toHaveBeenCalled();
+    });
+
+    it("never replaces a file of the same name", async () => {
+      mockReadDir.mockImplementation(async (p) => (String(p) === "/test/fix" ? [fileEntry(".clip.mp4.fm-part")] : []));
+      mockLstat.mockResolvedValue(FILE as never);
+      mockExists.mockResolvedValue(true);
+      await setPath();
+
+      expect(mockRename).not.toHaveBeenCalled();
+      expect(vi.mocked(remove)).not.toHaveBeenCalled();
+    });
+
+    it("removes a cut-off copy (the original is still where it was)", async () => {
+      mockReadDir.mockImplementation(async (p) =>
+        String(p) === "/test/rotate_left" ? [fileEntry("..clip.mp4.fm-part.fm-copy")] : [],
+      );
+      await setPath();
+
+      expect(vi.mocked(remove)).toHaveBeenCalledWith("/test/rotate_left/..clip.mp4.fm-part.fm-copy");
+      expect(watcher.watching).toBe(true);
+    });
+
+    it("leaves the files of a move that is still running alone", async () => {
+      await setPath();
+      mockLstat.mockRejectedValue(new Error("not found"));
+      mockExists.mockImplementation(async (p) => !String(p).includes("."));
+      mockStat.mockResolvedValue(FILE);
+      let finishCopy!: () => void;
+      mockInvoke.mockImplementation((cmd: unknown) =>
+        cmd === "move_file" ? new Promise<void>((resolve) => (finishCopy = resolve)) : Promise.resolve(undefined),
+      );
+      const moving = watcher.moveIntoFolder(["/drop/a.mp4"], "fix");
+      await drainAsync();
+      // the watcher starts over meanwhile (e.g. the folder was applied again)
+      mockStat.mockResolvedValue(DIRECTORY);
+      mockReadDir.mockImplementation(async (p) =>
+        String(p) === "/test/fix" ? [fileEntry(".a.mp4.fm-part"), fileEntry("..a.mp4.fm-part.fm-copy")] : [],
+      );
+      await setPath();
+
+      expect(mockRename).not.toHaveBeenCalled();
+      expect(vi.mocked(remove)).not.toHaveBeenCalled();
+      finishCopy();
+      await moving;
+    });
+  });
+
   describe("moveIntoFolder", () => {
     /** Files at these paths exist; everything else is missing */
     function existing(...paths: string[]) {
