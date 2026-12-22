@@ -7,6 +7,12 @@ on:
 
 permissions: {}
 
+# A new push to a pull request cancels its runs still in progress, so they do not hold the few macOS runners;
+# runs on main always finish
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   frontend:
     name: Frontend (${{ matrix.os }})
