@@ -174,7 +174,7 @@ fn parse_out_time(line: &str) -> Option<f64> {
         .strip_prefix("out_time_us=")
         .or_else(|| line.strip_prefix("out_time_ms="))?;
     let micros: i64 = value.trim().parse().ok()?;
-    (micros >= 0).then(|| micros as f64 / 1_000_000.0)
+    (micros >= 0).then_some(micros as f64 / 1_000_000.0)
 }
 
 /// The length of the video, if ffprobe could tell a sensible one; without it only the processed time is shown.
