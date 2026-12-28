@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- New app icon: a pixel-art folder.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added
