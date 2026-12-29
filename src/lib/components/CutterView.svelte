@@ -4,6 +4,7 @@
   import { onDestroy } from "svelte";
   import { VIDEO_EXTENSIONS } from "../constants";
   import { Cutter, type Segment, type SegmentField } from "../states/cutter.svelte";
+  import { cutterKey, VIDEO_FIELD_ID } from "../states/cutter-keys";
   import { segmentPath } from "../states/cutter-segments";
   import { errMsg } from "../utils/errors";
   import { cleanPaste } from "../utils/paste-handlers";
@@ -96,30 +97,15 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (!active || !cutter.video || cutter.running) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target?.id === "cut-video") return;
-
-    // letters are never part of a time, so these work in the time fields too
-    const key = event.key.toLowerCase();
-    if (key === "n" || (playable && (key === "i" || key === "o"))) {
-      event.preventDefault();
-      if (event.repeat) return;
-      if (key === "n") cutter.addSegment();
-      else if (key === "i") cutter.setStart(player?.currentTime ?? 0);
-      else cutter.setEnd(player?.currentTime ?? 0);
-      return;
-    }
-
-    if (!playable || target?.closest("input, button, video")) return;
-    if (event.key === " ") {
-      event.preventDefault();
-      togglePlay();
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      event.preventDefault();
-      const size = event.shiftKey ? 10 : 1;
-      seek((player?.currentTime ?? 0) + (event.key === "ArrowRight" ? size : -size));
-    }
+    const action = cutterKey(event, playable);
+    if (!action) return;
+    event.preventDefault();
+    const now = player?.currentTime ?? 0;
+    if (action.type === "addSegment") cutter.addSegment();
+    else if (action.type === "setStart") cutter.setStart(now);
+    else if (action.type === "setEnd") cutter.setEnd(now);
+    else if (action.type === "togglePlay") togglePlay();
+    else if (action.type === "seek") seek(now + action.by);
   }
 </script>
 
@@ -127,9 +113,9 @@
 
 <div class="view">
   <section class="field">
-    <label for="cut-video">Video</label>
+    <label for={VIDEO_FIELD_ID}>Video</label>
     <input
-      id="cut-video"
+      id={VIDEO_FIELD_ID}
       placeholder="Enter the path of a video and press Enter..."
       bind:value={cutter.path}
       onchange={() => cutter.load()}

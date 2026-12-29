@@ -17,7 +17,17 @@ const mockStat = vi.mocked(stat);
 const mockInvoke = vi.mocked(invoke);
 const FILE = { isFile: true, isDirectory: false } as Awaited<ReturnType<typeof stat>>;
 
-type CutArgs = { jobId: number; input: string; output: string; start: number; end: number; exact: boolean };
+const FOLDER = { isFile: false, isDirectory: true } as typeof FILE;
+
+type CutArgs = {
+  onProgress: { onmessage: (message: unknown) => void };
+  jobId: number;
+  input: string;
+  output: string;
+  start: number;
+  end: number;
+  exact: boolean;
+};
 
 describe("Cutter", () => {
   let cutter: Cutter;
@@ -26,16 +36,18 @@ describe("Cutter", () => {
   let cutVideo: (args: CutArgs) => Promise<void>;
   let cancelled: number[];
   let ffmpeg: () => Promise<void>;
+  let duration: () => Promise<number>;
 
   beforeEach(async () => {
     cuts = [];
     cancelled = [];
     cutVideo = async () => {};
     ffmpeg = async () => {};
+    duration = async () => 600;
     let nextJob = 1;
     mockStat.mockReset().mockResolvedValue(FILE);
     mockInvoke.mockReset().mockImplementation(async (command, args) => {
-      if (command === "get_video_duration") return 600;
+      if (command === "get_video_duration") return duration();
       if (command === "check_ffmpeg") return ffmpeg();
       if (command === "new_video_job") return nextJob++;
       if (command === "cancel_video") cancelled.push((args as { jobId: number }).jobId);
@@ -200,5 +212,46 @@ describe("Cutter", () => {
   it("rejects files that are no videos", async () => {
     await open("/v/notes.txt");
     expect(cutter.pathError).toBe("Not a video");
+  });
+
+  it("shows how far the running segment got, and nothing once it is done", async () => {
+    fill(["10", "20"]);
+    let finish = () => {};
+    cutVideo = () => new Promise((resolve) => (finish = resolve));
+    const running = cutter.cut();
+    await vi.waitFor(() => expect(cuts).toHaveLength(1));
+    cuts[0].onProgress.onmessage({ processed: 4, total: 10 });
+    expect(cutter.segments[0].progress).toMatchObject({ processed: 4, total: 10 });
+    finish();
+    await running;
+    cuts[0].onProgress.onmessage({ processed: 5, total: 10 }); // a late report
+    expect(cutter.segments[0].progress).toMatchObject({ processed: 4 });
+    expect(statuses()).toEqual(["done"]);
+  });
+
+  it("cuts a video of unknown length as typed", async () => {
+    duration = async () => {
+      throw "no ffprobe";
+    };
+    await open("/v/other.mkv");
+    expect(cutter.duration).toBeNull();
+    fill(["10", "99:00"]);
+    await cutter.cut();
+    expect(cuts).toMatchObject([{ input: "/v/other.mkv", start: 10, end: 5940 }]);
+  });
+
+  it("allows the player to read the loaded video only", async () => {
+    await open("/v/missing.txt");
+    const allowed = mockInvoke.mock.calls.filter(([command]) => command === "allow_video_preview");
+    expect(allowed.map(([, args]) => args)).toEqual([{ path: "/v/clip.mp4" }]);
+  });
+
+  it("shows the segments' folder, or the video's before the first cut", async () => {
+    mockStat.mockRejectedValueOnce(new Error("missing"));
+    await cutter.showFolder();
+    expect(mockInvoke).toHaveBeenLastCalledWith("open_folder", { path: "/v/" });
+    mockStat.mockResolvedValueOnce(FOLDER);
+    await cutter.showFolder();
+    expect(mockInvoke).toHaveBeenLastCalledWith("open_folder", { path: "/v/clip" });
   });
 });

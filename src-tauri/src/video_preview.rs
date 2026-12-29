@@ -15,3 +15,15 @@ pub fn allow_video_preview(path: String, app: tauri::AppHandle) -> Result<(), St
         .allow_file(path)
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    /// Anything listed here would be readable by the page without the user choosing it.
+    #[test]
+    fn no_file_is_readable_without_being_chosen() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let scope = &config["app"]["security"]["assetProtocol"]["scope"];
+        assert_eq!(scope, &serde_json::json!([]));
+    }
+}

@@ -198,26 +198,63 @@ mod tests {
         assert_eq!(after_full, b"new");
     }
 
-    /// Whole run with the installed ffmpeg; run it with `cargo test -- --ignored`
-    #[test]
-    #[ignore = "needs ffmpeg"]
-    fn cuts_a_real_video_fast_and_exact_and_again() {
-        let dir = test_dir("real");
-        let input = dir.join("my clip.mp4");
+    /// When the first flash and the first beep of a video made by `flashes_and_beeps` begin, in seconds
+    fn first_flash_and_beep(video: &str) -> (f64, f64) {
+        let output = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-i", video])
+            .args(["-vf", "negate,blackdetect=d=0.02:pix_th=0.5"])
+            .args(["-af", "silencedetect=n=-30dB:d=0.3"])
+            .args(["-f", "null", "-"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        let first = |name: &str| -> f64 {
+            let rest = &log[log
+                .find(name)
+                .unwrap_or_else(|| panic!("no {name} in {log}"))
+                + name.len()..];
+            let number = rest.trim_start().split([' ', '\n', '\r']).next().unwrap();
+            number.parse().unwrap()
+        };
+        // negated, a flash is black; a silence ends where a beep begins
+        (first("black_start:"), first("silence_end:"))
+    }
+
+    /// 10 s of black and silence with a flash and a beep of 0.1 s at every full second; keyframes every 5 s
+    fn flashes_and_beeps(path: &Path) {
         let made = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg("testsrc=d=10:s=160x120:r=25")
-            .args(["-f", "lavfi", "-i", "sine=d=10", "-g", "125"])
-            .arg(&input)
+            .arg("color=black:s=160x120:r=25:d=10,drawbox=c=white:t=fill:enable='lt(mod(t,1),0.1)'")
+            .args(["-f", "lavfi", "-i"])
+            .arg("aevalsrc='if(lt(mod(t,1),0.1),sin(2*PI*1000*t),0)':d=10:s=48000")
+            .args(["-c:v", "libx264", "-g", "125", "-sc_threshold", "0"])
+            .args(["-c:a", "aac"])
+            .arg(path)
             .status()
             .unwrap();
         assert!(made.success());
-        let output = dir.join("my clip").join("my clip 1.mp4");
+    }
+
+    /// Whole run with the installed ffmpeg; run it with `cargo test -- --ignored`, as CI does on Linux
+    #[test]
+    #[ignore = "needs ffmpeg"]
+    fn cuts_a_real_video_in_sync_and_replaces_the_earlier_segment() {
+        let dir = test_dir("real");
         let jobs = Jobs::default();
-        for (exact, end) in [(false, 6.0), (true, 6.0), (true, 4.0)] {
+        // 3.5 is far from the keyframes at 0 and 5. MP4 hides what comes before the start with an edit list, MKV
+        // cannot: there a copy starts at the keyframe, and sound that begins too early shows
+        for (extension, exact, end) in [
+            ("mp4", false, 6.0),
+            ("mp4", true, 6.0),
+            ("mp4", true, 5.0),
+            ("mkv", true, 6.0),
+        ] {
+            let input = dir.join(format!("my clip.{extension}"));
+            flashes_and_beeps(&input);
+            let output = dir.join("my clip").join(format!("my clip 1.{extension}"));
             let cut = Cut {
                 exact,
-                ..cut(&input, &output, 3.0, end)
+                ..cut(&input, &output, 3.5, end)
             };
             assert_eq!(run(&cut, &jobs, jobs.allocate()), Ok(()));
             let length = tokio::runtime::Builder::new_current_thread()
@@ -226,11 +263,25 @@ mod tests {
                 .unwrap()
                 .block_on(super::super::ffmpeg::video_duration(&cut.output))
                 .unwrap();
-            assert!((length - (end - 3.0)).abs() < 0.2, "{exact}: {length}");
+            assert!(
+                (length - (end - 3.5)).abs() < 0.2,
+                "{extension}, exact {exact}: {length} s"
+            );
+            // both begin at 4.0 in the input
+            let (flash, beep) = first_flash_and_beep(&cut.output);
+            assert!(
+                (flash - 0.5).abs() < 0.1,
+                "{extension}, exact {exact}: flash at {flash} s"
+            );
+            assert!(
+                (beep - 0.5).abs() < 0.1,
+                "{extension}, exact {exact}: beep at {beep} s"
+            );
         }
-        let files = std::fs::read_dir(output.parent().unwrap()).unwrap().count();
-        assert!(input.exists());
+        // one segment per format, no temporary files, and the inputs are still there
+        let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        let (segments, all) = (count(&dir.join("my clip")), count(&dir));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(files, 1);
+        assert_eq!((segments, all), (2, 3));
     }
 }
