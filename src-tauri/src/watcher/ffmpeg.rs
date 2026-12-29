@@ -89,8 +89,9 @@ pub(super) async fn detect_video_codec(input: &str) -> Result<String, String> {
     .await
 }
 
-/// Encoder settings for the rotated first video stream; every other stream is copied.
-fn rotate_codec_args(codec: &str) -> Vec<&'static str> {
+/// Encoder settings that keep the codec of the first video stream when it has to be encoded again (rotating, exact
+/// cuts); every other stream is copied.
+fn encoder_args(codec: &str) -> Vec<&'static str> {
     match codec {
         "h264" => vec!["-c:v:0", "libx264", "-crf:v:0", "18"],
         // hvc1 instead of ffmpeg's default hev1, or QuickTime/Photos refuse MP4/MOV; Matroska ignores the tag
@@ -128,7 +129,7 @@ fn operation_args(operation: Operation, codec: &str) -> Vec<&'static str> {
                 "transpose=1"
             };
             args.extend(["-filter:v:0", transpose]);
-            args.extend(rotate_codec_args(codec));
+            args.extend(encoder_args(codec));
         }
         Operation::Fix => args.extend(["-avoid_negative_ts", "make_zero"]),
     }
@@ -145,14 +146,42 @@ pub(super) fn ffmpeg_args<'a>(input: &'a str, operation: Operation, codec: &str)
     }
     args.extend(["-i", input]);
     args.extend(operation_args(operation, codec));
-    // the output keeps the input's extension; ffmpeg cannot infer a muxer from .mp4v
-    if Path::new(input)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4v"))
-    {
-        args.extend(["-f", "mp4"]);
-    }
+    args.extend(muxer_args(input));
     args
+}
+
+/// The output keeps the input's extension; ffmpeg cannot infer a muxer from .mp4v.
+fn muxer_args(input: &str) -> &'static [&'static str] {
+    let mp4v = Path::new(input)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4v"));
+    if mp4v { &["-f", "mp4"] } else { &[] }
+}
+
+/// The full ffmpeg argument list, except the output path, to cut `start` to `end` (seconds) out of `input`.
+///
+/// Without `exact_codec` everything is copied: fast and lossless, but the video can only start at a keyframe. ffmpeg
+/// takes the one before `start`; MP4 and MOV hide the surplus with an edit list, other formats show it. With
+/// `exact_codec` (the codec of the first video stream) that stream is encoded again and starts at `start` itself.
+pub(super) fn cut_args(
+    input: &str,
+    start: f64,
+    end: f64,
+    exact_codec: Option<&str>,
+) -> Vec<String> {
+    let (start, end) = (format!("{start:.3}"), format!("{end:.3}"));
+    let mut args = vec!["-y", "-nostats", "-progress", "pipe:1"];
+    // input options: seek in the file instead of decoding everything before `start`
+    args.extend(["-ss", &start, "-to", &end, "-i", input]);
+    args.extend(STREAM_MAPS);
+    args.extend(["-c", "copy"]);
+    if let Some(codec) = exact_codec {
+        // or the copied sound and subtitles begin at the keyframe, seconds before the encoded picture
+        args.extend(["-copypriorss:a", "0", "-copypriorss:s", "0"]);
+        args.extend(encoder_args(codec));
+    }
+    args.extend(muxer_args(input));
+    args.into_iter().map(String::from).collect()
 }
 
 fn describe(d: Duration) -> String {
@@ -303,29 +332,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotate_codec_args_maps_known_codecs() {
+    fn encoder_args_maps_known_codecs() {
         assert_eq!(
-            rotate_codec_args("h264"),
+            encoder_args("h264"),
             vec!["-c:v:0", "libx264", "-crf:v:0", "18"]
         );
         assert_eq!(
-            rotate_codec_args("hevc"),
+            encoder_args("hevc"),
             vec!["-c:v:0", "libx265", "-crf:v:0", "18", "-tag:v:0", "hvc1"]
         );
         assert_eq!(
-            rotate_codec_args("vp9"),
+            encoder_args("vp9"),
             vec!["-c:v:0", "libvpx-vp9", "-crf:v:0", "18", "-b:v:0", "0"]
         );
         assert_eq!(
-            rotate_codec_args("unknown"),
+            encoder_args("unknown"),
             vec!["-c:v:0", "libx264", "-crf:v:0", "18"]
         );
     }
 
     #[test]
-    fn rotate_codec_args_tag_hevc_as_hvc1_for_apple_players() {
+    fn encoder_args_tag_hevc_as_hvc1_for_apple_players() {
         // MP4/MOV get the hev1 tag by default, which QuickTime and Photos refuse to play
-        let args = rotate_codec_args("hevc");
+        let args = encoder_args("hevc");
         assert!(
             args.windows(2).any(|w| w == ["-tag:v:0", "hvc1"]),
             "{args:?}"
@@ -333,14 +362,14 @@ mod tests {
     }
 
     #[test]
-    fn rotate_codec_args_keep_webm_codecs() {
+    fn encoder_args_keep_webm_codecs() {
         // WebM only accepts VP8, VP9 and AV1, so falling back to H.264 makes the rotation fail
-        assert_eq!(rotate_codec_args("vp8")[1], "libvpx");
-        assert_eq!(rotate_codec_args("av1")[1], "libsvtav1");
+        assert_eq!(encoder_args("vp8")[1], "libvpx");
+        assert_eq!(encoder_args("av1")[1], "libsvtav1");
     }
 
     #[test]
-    fn rotate_codec_args_only_target_the_first_video_stream() {
+    fn encoder_args_only_target_the_first_video_stream() {
         for codec in [
             "h264",
             "vp8",
@@ -354,10 +383,7 @@ mod tests {
             "wmv2",
             "?",
         ] {
-            for flag in rotate_codec_args(codec)
-                .iter()
-                .filter(|a| a.starts_with('-'))
-            {
+            for flag in encoder_args(codec).iter().filter(|a| a.starts_with('-')) {
                 assert!(
                     flag.ends_with(":v:0"),
                     "{codec}: {flag} applies to more than v:0"
@@ -443,6 +469,30 @@ mod tests {
         let args = ffmpeg_args("/in/CLIP.MP4V", Operation::RotateLeft, "h264");
         assert_eq!(args[args.len() - 2..], ["-f", "mp4"], "{args:?}");
         assert!(!ffmpeg_args("/in/clip.mp4", Operation::Fix, "").contains(&"-f"));
+    }
+
+    #[test]
+    fn cut_args_copy_every_stream_and_seek_in_the_input() {
+        let args = cut_args("/in/clip.mkv", 90.0, 165.25, None);
+        assert_eq!(
+            args[4..10],
+            ["-ss", "90.000", "-to", "165.250", "-i", "/in/clip.mkv"]
+        );
+        assert_eq!(args[10..10 + STREAM_MAPS.len()], STREAM_MAPS);
+        assert_eq!(args[10 + STREAM_MAPS.len()..], ["-c", "copy"]);
+    }
+
+    #[test]
+    fn cut_args_exact_encodes_the_picture_and_keeps_the_sound_in_sync() {
+        let args = cut_args("/in/clip.mp4", 1.0, 2.0, Some("h264"));
+        assert!(args.windows(2).any(|w| w == ["-c:v:0", "libx264"]));
+        assert!(args.windows(2).any(|w| w == ["-copypriorss:a", "0"]));
+    }
+
+    #[test]
+    fn cut_args_names_the_muxer_for_mp4v() {
+        let args = cut_args("/in/clip.mp4v", 1.0, 2.0, None);
+        assert_eq!(args[args.len() - 2..], ["-f", "mp4"]);
     }
 
     #[test]

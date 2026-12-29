@@ -20,7 +20,7 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tokio = { version = "1", features = ["rt", "process", "fs", "time", "io-util"] }
 serde_json = "1"
 tauri-plugin-fs = { version = "2", features = ["watch"] }

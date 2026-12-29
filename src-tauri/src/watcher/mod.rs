@@ -1,5 +1,6 @@
-//! The watcher's backend: the commands that process a video with ffmpeg and manage its jobs.
+//! The backend of the watcher and the cutter: the commands that process a video with ffmpeg and manage its jobs.
 
+pub mod cut;
 mod ffmpeg;
 mod jobs;
 

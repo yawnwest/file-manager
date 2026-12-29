@@ -5,6 +5,7 @@ mod file_move;
 mod menu;
 mod profiles_folder;
 mod trash_paths;
+mod video_preview;
 mod watcher;
 
 #[cfg(target_os = "macos")]
@@ -99,6 +100,8 @@ pub fn run() {
             watcher::cancel_video,
             watcher::cancel_all_videos,
             watcher::get_video_duration,
+            watcher::cut::cut_video,
+            video_preview::allow_video_preview,
             file_browser::open_folder,
             write_tagged_files,
             move_file,
