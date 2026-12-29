@@ -9,6 +9,7 @@
 ### Changed
 
 - New app icon: a pixel-art folder.
+- Updated dependencies.
 
 ## [0.8.0] - 2026-12-21
 
