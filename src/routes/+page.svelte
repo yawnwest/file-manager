@@ -1,6 +1,7 @@
 <script lang="ts">
   import OrganizerView from "../lib/components/OrganizerView.svelte";
   import WatcherView from "../lib/components/WatcherView.svelte";
+  import CutterView from "../lib/components/CutterView.svelte";
   import UpdateChecker from "../lib/components/UpdateChecker.svelte";
   import { Zoom } from "../lib/states/zoom.svelte";
   import { loadHome } from "../lib/states/home.svelte";
@@ -11,7 +12,7 @@
   const zoom = new Zoom();
   onDestroy(zoom.cleanup);
 
-  let activeTab = $state<"organizer" | "watcher">("organizer");
+  let activeTab = $state<"organizer" | "watcher" | "cutter">("organizer");
 </script>
 
 <svelte:window onkeydown={zoom.handleKeydown} />
@@ -36,6 +37,14 @@
     >
       Watcher
     </button>
+    <button
+      class={["tab", { active: activeTab === "cutter" }]}
+      role="tab"
+      aria-selected={activeTab === "cutter"}
+      onclick={() => (activeTab = "cutter")}
+    >
+      Cutter
+    </button>
     {#if zoom.value !== 1}
       <button class="zoom-reset" onclick={() => (zoom.value = 1)}>
         {Math.round(zoom.value * 100)}%
@@ -48,6 +57,9 @@
   </div>
   <div class={["tab-content", { hidden: activeTab !== "watcher" }]}>
     <WatcherView />
+  </div>
+  <div class={["tab-content", { hidden: activeTab !== "cutter" }]}>
+    <CutterView active={activeTab === "cutter"} />
   </div>
 </main>
 

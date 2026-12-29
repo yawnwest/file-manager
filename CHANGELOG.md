@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Cutter: a new tab that cuts segments out of a video. Set start and end while watching the video (keys I and O) or type them (`130` is 1:30), add as many segments as you like and cut them all at once into `<video name>/<video name> 1.mp4`, `<video name> 2.mp4` and so on. Cutting again replaces them. "Exact cut" re-encodes to start exactly at the chosen time.
+
 ### Changed
 
 - New app icon: a pixel-art folder.
+- Updated dependencies.
 
 ## [0.8.0] - 2026-12-21
 

@@ -1,5 +1,6 @@
-//! The watcher's backend: the commands that process a video with ffmpeg and manage its jobs.
+//! The backend of the watcher and the cutter: the commands that process a video with ffmpeg and manage its jobs.
 
+pub mod cut;
 mod ffmpeg;
 mod jobs;
 
@@ -212,13 +213,8 @@ async fn process_video_job(
 
     let total = usable_duration(video_duration(input).await);
     let on_progress = |processed: f64| report(processed, total);
-    let result = run_ffmpeg(cmd, &tmp_output, jobs, job_id, STALL_TIMEOUT, &on_progress).await;
-    // A cancel that came in while ffmpeg ran (or just as it finished) wins: keep the input untouched.
-    if jobs.is_cancelled(job_id) {
-        let _ = tokio::fs::remove_file(&tmp_output).await;
-        return Err(CANCELLED.to_string());
-    }
-    result?;
+    // a cancel is an error too: the input stays untouched
+    run_ffmpeg(cmd, &tmp_output, jobs, job_id, STALL_TIMEOUT, &on_progress).await?;
 
     let output_path = move_to_output(Path::new(&tmp_output), Path::new(output_dir), &filename)
         .await
