@@ -1,3 +1,5 @@
+import { pad, splitSeconds } from "./timecode";
+
 /** How far an ffmpeg job got, as the backend reports it */
 export interface JobProgress {
   /** Seconds of the video written so far */
@@ -19,10 +21,8 @@ function remaining(seconds: number): string {
 }
 
 function clock(seconds: number): string {
-  const s = Math.floor(seconds);
-  const [h, m, sec] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60];
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+  const [h, m, s] = splitSeconds(Math.floor(seconds));
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
 /**

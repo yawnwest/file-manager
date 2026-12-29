@@ -8,8 +8,8 @@
   import { errMsg } from "../utils/errors";
   import { dropPositionToCss, type DropView } from "../utils/drop-position";
   import { ChipDrop } from "../states/chip-drop.svelte";
-  import { describeProgress } from "../utils/progress";
   import Icon from "./Icon.svelte";
+  import JobProgressBar from "./JobProgressBar.svelte";
 
   const watcher = new Watcher();
   onDestroy(watcher.cleanup);
@@ -188,13 +188,7 @@
                   <span class="status-queued">Queued</span>
                 {:else if entry.status === "processing"}
                   {#if entry.progress}
-                    {const progress = $derived(describeProgress(entry.progress, Date.now()))}
-                    <span class="status-processing progress">
-                      {#if progress.fraction !== null}
-                        <progress max="1" value={progress.fraction}></progress>
-                      {/if}
-                      {progress.label}
-                    </span>
+                    <span class="status-processing"><JobProgressBar progress={entry.progress} /></span>
                   {:else}
                     <span class="status-processing">Processing…</span>
                   {/if}
@@ -383,18 +377,6 @@
 
   .status-processing {
     color: var(--color-neutral);
-  }
-
-  .progress {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .progress progress {
-    width: 6rem;
-    accent-color: var(--color-primary);
   }
 
   .status-done {

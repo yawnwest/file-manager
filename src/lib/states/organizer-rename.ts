@@ -1,5 +1,7 @@
 import { isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
+import { splitExtension } from "../utils/file-name";
+import { pad, splitSeconds } from "../utils/timecode";
 import type { Entry } from "./organizer-types";
 
 /** The rename pattern's placeholder for a video's length */
@@ -7,11 +9,9 @@ export const LENGTH_PLACEHOLDER = "$<length>";
 
 /** A length in seconds as `hh-mm-ss`, the form `$<length>` puts into a name. */
 export function formatDuration(seconds: number): string {
-  const rounded = Math.max(0, Math.round(seconds));
-  const hours = Math.floor(rounded / 3600);
-  const minutes = Math.floor((rounded % 3600) / 60);
-  const secs = rounded % 60;
-  return [hours, minutes, secs].map((value) => String(value).padStart(2, "0")).join("-");
+  return splitSeconds(Math.max(0, Math.round(seconds)))
+    .map(pad)
+    .join("-");
 }
 
 /**
@@ -37,9 +37,7 @@ export function applyRename(
   const match = regex.exec(name);
   if (!match) return null;
 
-  const dot = isFile ? name.lastIndexOf(".") : -1;
-  const ext = dot > 0 ? name.slice(dot) : "";
-  const base = dot > 0 ? name.slice(0, dot) : name;
+  const { stem: base, extension: ext } = isFile ? splitExtension(name) : { stem: name, extension: "" };
 
   const groups = match.groups ?? {};
   let newStem = renamePattern.replaceAll("$<filename>", base);

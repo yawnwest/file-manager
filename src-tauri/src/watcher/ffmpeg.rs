@@ -212,7 +212,24 @@ pub(super) fn usable_duration(duration: Result<f64, String>) -> Option<f64> {
 }
 
 /// Runs ffmpeg (with `-progress pipe:1`, see `ffmpeg_args`) and stops it once it reports no progress for `stall`.
+/// A failed or cancelled run leaves no `tmp_output`; a cancel wins even if it came in just as ffmpeg finished.
 pub(super) async fn run_ffmpeg(
+    cmd: Command,
+    tmp_output: &str,
+    jobs: &Jobs,
+    job: u64,
+    stall: Duration,
+    on_progress: &(dyn Fn(f64) + Send + Sync),
+) -> Result<(), String> {
+    let result = run_to_end(cmd, tmp_output, jobs, job, stall, on_progress).await;
+    if jobs.is_cancelled(job) {
+        let _ = tokio::fs::remove_file(tmp_output).await;
+        return Err(CANCELLED.to_string());
+    }
+    result
+}
+
+async fn run_to_end(
     mut cmd: Command,
     tmp_output: &str,
     jobs: &Jobs,
@@ -560,6 +577,33 @@ mod tests {
         ));
         assert_eq!(result, Ok(()));
         assert_eq!(*reported.lock().unwrap(), [1.5, 3.0]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ffmpeg_drops_the_output_of_a_job_cancelled_as_it_finished() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = std::env::temp_dir().join(format!("fm-cancelled-{}.mp4", std::process::id()));
+        std::fs::write(&tmp, b"finished").unwrap();
+        let jobs = Jobs::default();
+        let job = jobs.allocate();
+        // the shell ignores the kill, so that ffmpeg "succeeds" although it was cancelled
+        let script = "trap '' TERM; echo out_time_us=1000000; sleep 0.2";
+        let result = runtime.block_on(run_ffmpeg(
+            fake_ffmpeg(script),
+            tmp.to_str().unwrap(),
+            &jobs,
+            job,
+            Duration::from_secs(5),
+            &|_| jobs.cancel(job),
+        ));
+        let left = tmp.exists();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(result, Err(CANCELLED.to_string()));
+        assert!(!left);
     }
 
     #[test]

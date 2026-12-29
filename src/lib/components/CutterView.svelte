@@ -7,9 +7,9 @@
   import { segmentPath } from "../states/cutter-segments";
   import { errMsg } from "../utils/errors";
   import { cleanPaste } from "../utils/paste-handlers";
-  import { describeProgress } from "../utils/progress";
   import { formatTimecode } from "../utils/timecode";
   import Icon from "./Icon.svelte";
+  import JobProgressBar from "./JobProgressBar.svelte";
 
   /** Whether the tab is shown; its keys work only then */
   let { active }: { active: boolean } = $props();
@@ -271,9 +271,7 @@
                 Queued
               {:else if segment.status === "processing"}
                 {#if segment.progress}
-                  {const progress = $derived(describeProgress(segment.progress, Date.now()))}
-                  <progress max="1" value={progress.fraction}></progress>
-                  {progress.label}
+                  <JobProgressBar progress={segment.progress} />
                 {:else}
                   Cutting…
                 {/if}
@@ -428,11 +426,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  progress {
-    width: 5rem;
-    accent-color: var(--color-primary);
   }
 
   .done {

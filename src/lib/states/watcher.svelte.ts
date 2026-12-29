@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { exists, mkdir, readDir, remove, rename, stat, watch } from "@tauri-apps/plugin-fs";
 import type { UnwatchFn, WatchEventKind } from "@tauri-apps/plugin-fs";
 import { isSystemFile, isVideoPath } from "../constants";
@@ -8,6 +8,7 @@ import { pathExists } from "../utils/fs";
 import { volumeRoot } from "../utils/volume-root";
 import type { JobProgress } from "../utils/progress";
 import { home } from "./home.svelte";
+import { VideoJob } from "./video-job";
 import { interruptedMove, partialName } from "./watcher-moves";
 import { WatcherSettingsStore, type FolderStore } from "./watcher-settings";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -84,12 +85,8 @@ export class Watcher {
   private _nextId = 0;
   private _running = false;
   private _currentEntry: LogEntry | null = null;
-  /**
-   * Backend job id of the running `process_video` call, still being requested while it is a pending promise.
-   * The backend hands out the ids, so they never repeat while the app runs, not even after a reload of the
-   * window, which restarts this class while jobs of the previous page may still run.
-   */
-  private _currentJobId: Promise<number> | null = null;
+  /** The running `process_video` call */
+  private _currentJob: VideoJob | null = null;
   private _queue: LogEntry[] = [];
   /** Keys (see fileKey) of files queued or being processed, and of files waiting to be fully written */
   private _processing = new SvelteSet<string>();
@@ -513,27 +510,23 @@ export class Watcher {
       return;
     }
     this._currentEntry = entry;
-    const jobId = invoke<number>("new_video_job");
-    this._currentJobId = jobId;
+    const job = new VideoJob();
+    this._currentJob = job;
     entry.status = "processing";
     entry.progress = undefined;
-    const startedAt = Date.now();
-    const onProgress = new Channel<{ processed: number; total: number | null }>();
-    onProgress.onmessage = ({ processed, total }) => {
-      if (entry.status === "processing") entry.progress = { processed, total, startedAt };
-    };
 
     const gen = this._generation;
     let requeue = false;
     try {
       const base = this._activePath;
-      const result = await invoke<ProcessResult>("process_video", {
-        jobId: await jobId,
+      const args = {
         input: entry.filePath,
         operation: entry.operation,
         tmpDir: `${base}/${TMP_DIR}`,
         outputDir: `${base}/output`,
-        onProgress,
+      };
+      const result = await job.run<ProcessResult>("process_video", args, (progress) => {
+        if (entry.status === "processing") entry.progress = progress;
       });
       entry.status = "done";
       if (result.warning) entry.message = result.warning;
@@ -545,7 +538,7 @@ export class Watcher {
       // After a folder change the guard keys belong to the new folder's files (the same name may be queued there)
       if (gen === this._generation) this._processing.delete(fileKey(entry.operation, entry.filename));
       this._currentEntry = null;
-      this._currentJobId = null;
+      this._currentJob = null;
     }
     // A new file took the input's place while it was processed; the backend kept it, so it still needs processing.
     if (requeue) void this._onFileCreated(entry.filePath, entry.operation, gen).catch(() => {});
@@ -617,13 +610,7 @@ export class Watcher {
   }
 
   async cancelCurrent() {
-    const job = this._currentJobId;
-    if (!this._running || job === null) return;
-    const jobId = await job.catch(() => null);
-    if (jobId === null) return;
-    // The backend remembers the cancel even before process_video or ffmpeg runs and then rejects process_video
-    // with "Cancelled"
-    await invoke("cancel_video", { jobId }).catch(() => {});
+    if (this._running) await this._currentJob?.cancel();
   }
 
   clearFinished() {

@@ -18,12 +18,19 @@ export function parseTimecode(text: string): number | null {
   return whole + Number(`0.${match[2] ?? "0"}`);
 }
 
+/** Two digits, as in `01:05` */
+export const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Whole seconds as hours, minutes and seconds */
+export function splitSeconds(seconds: number): [hours: number, minutes: number, seconds: number] {
+  return [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60];
+}
+
 /** `H:MM:SS`, with up to two decimals (enough to tell frames apart) where there are any. */
 export function formatTimecode(seconds: number): string {
   const hundredths = Math.max(0, Math.round(seconds * 100));
-  const whole = Math.floor(hundredths / 100);
-  const pad = (n: number) => String(n).padStart(2, "0");
+  const [h, m, s] = splitSeconds(Math.floor(hundredths / 100));
   const fraction = pad(hundredths % 100).replace(/0+$/, "");
-  const clock = `${Math.floor(whole / 3600)}:${pad(Math.floor((whole % 3600) / 60))}:${pad(whole % 60)}`;
+  const clock = `${h}:${pad(m)}:${pad(s)}`;
   return fraction ? `${clock}.${fraction}` : clock;
 }

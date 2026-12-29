@@ -84,15 +84,8 @@ async fn cut_video_job(
     let mut cmd = ffmpeg_command();
     cmd.args(cut_args(&cut.input, cut.start, cut.end, codec.as_deref()));
     let tmp_name = tmp.to_string_lossy();
-    let result = run_ffmpeg(cmd, &tmp_name, jobs, job_id, STALL_TIMEOUT, report).await;
-    let result = if jobs.is_cancelled(job_id) {
-        Err(CANCELLED.to_string())
-    } else {
-        match result {
-            Ok(()) => replace_output(&tmp, output).await,
-            Err(e) => Err(e),
-        }
-    };
+    run_ffmpeg(cmd, &tmp_name, jobs, job_id, STALL_TIMEOUT, report).await?;
+    let result = replace_output(&tmp, output).await;
     if result.is_err() {
         let _ = tokio::fs::remove_file(&tmp).await;
     }

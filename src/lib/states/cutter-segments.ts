@@ -1,3 +1,4 @@
+import { splitExtension } from "../utils/file-name";
 import { parseTimecode } from "../utils/timecode";
 
 /** Folder, name without extension, and extension (with its dot) of a video's path */
@@ -5,10 +6,7 @@ function splitPath(path: string) {
   // elsewhere than on Windows a backslash is an ordinary character of a name
   const windows = /^(?:[A-Za-z]:|\\\\)/.test(path);
   const slash = Math.max(path.lastIndexOf("/"), windows ? path.lastIndexOf("\\") : -1);
-  const name = path.slice(slash + 1);
-  const dot = name.lastIndexOf(".");
-  const end = dot > 0 ? dot : name.length;
-  return { folder: path.slice(0, slash + 1), stem: name.slice(0, end), extension: name.slice(end) };
+  return { folder: path.slice(0, slash + 1), ...splitExtension(path.slice(slash + 1)) };
 }
 
 /** The folder the video is in, with the slash at its end */

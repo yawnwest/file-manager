@@ -27,7 +27,7 @@ Run a single Rust test: `cargo test --locked <name>` inside `src-tauri/`.
 
 - **SPA only.** `src/routes/+layout.ts` sets `ssr = false`; `adapter-static` with `index.html` fallback. No server code: SvelteKit server features (form actions, remote functions, `+server.ts`) do not apply.
 - **State lives in classes** in `src/lib/states/*.svelte.ts` (`Organizer`, `Watcher`, `Cutter`, `ProfileStore`/`ProfileSelection` for saved organizer profiles, `ChipDrop` for drag and drop,
-  `VideoDurations`, `home` for `~` expansion, `zoom`) using `$state`/`$derived`. Components in `src/lib/components/` are thin views over these.
+  `VideoDurations`, `home` for `~` expansion, `zoom`; `VideoJob` runs one ffmpeg job for `Watcher` and `Cutter`) using `$state`/`$derived`. Components in `src/lib/components/` are thin views over these.
   Profiles are one JSON file each in `<app config dir>/profiles`; format, parsing and versioning (`PROFILE_VERSION`) in `organizer-profiles.ts`.
 - **Pure logic is split out** of the state classes into plain `.ts` modules (`organizer-filters.ts`, `organizer-rename.ts`, `organizer-scan.ts`, `organizer-operations.ts`, `cutter-segments.ts`, `utils/`) so it can be unit tested without Svelte. Put new logic there and test it. In `.svelte.ts` files ESLint (`svelte/prefer-svelte-reactivity`) demands `SvelteMap`/`SvelteSet` even for local helpers; plain `.ts` modules can use `Map`/`Set`.
 - **File system access** goes primarily through `@tauri-apps/plugin-fs` from the frontend. Permissions are declared in `src-tauri/capabilities/default.json`; a new fs call usually needs a matching `fs:allow-*` entry there.

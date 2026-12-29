@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { stat } from "@tauri-apps/plugin-fs";
 import { isVideoPath } from "../constants";
 import { errMsg } from "../utils/errors";
@@ -7,6 +7,7 @@ import type { JobProgress } from "../utils/progress";
 import { formatTimecode, parseTimecode } from "../utils/timecode";
 import { checkSegment, segmentPath, segmentsFolder, videoFolder } from "./cutter-segments";
 import { home } from "./home.svelte";
+import { VideoJob } from "./video-job";
 
 export type SegmentField = "start" | "end";
 
@@ -58,7 +59,7 @@ export class Cutter {
   /** The video the segments were entered for: they survive a typo in the path */
   private _segmentsFor = "";
   private _cancelled = false;
-  private _jobId: Promise<number> | null = null;
+  private _job: VideoJob | null = null;
 
   constructor() {
     this._resetSegments();
@@ -201,21 +202,18 @@ export class Cutter {
     args: { input: string; output: string; start: number; end: number; exact: boolean },
   ) {
     segment.status = "processing";
-    const startedAt = Date.now();
-    const onProgress = new Channel<{ processed: number; total: number }>();
-    onProgress.onmessage = ({ processed, total }) => {
-      if (segment.status === "processing") segment.progress = { processed, total, startedAt };
-    };
+    const job = new VideoJob();
+    this._job = job;
     try {
-      const jobId = invoke<number>("new_video_job");
-      this._jobId = jobId;
-      await invoke("cut_video", { jobId: await jobId, ...args, onProgress });
+      await job.run("cut_video", args, (progress) => {
+        if (segment.status === "processing") segment.progress = progress;
+      });
       segment.status = "done";
     } catch (e) {
       segment.status = "error";
       segment.message = errMsg(e);
     } finally {
-      this._jobId = null;
+      this._job = null;
     }
   }
 
@@ -223,9 +221,7 @@ export class Cutter {
   async cancel() {
     if (!this._running) return;
     this._cancelled = true;
-    const jobId = await this._jobId?.catch(() => null);
-    // the backend remembers a cancel that arrives before cut_video
-    if (jobId != null) await invoke("cancel_video", { jobId }).catch(() => {});
+    await this._job?.cancel();
   }
 
   /** Shows the folder of the segments in the file browser, or the video's own before the first cut. */
